@@ -1,0 +1,87 @@
+name: SG-Shield Cloud CI/CD (GitHub -> Supabase -> Render & Vercel)
+
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+    branches: [main]
+
+jobs:
+  quality-and-security-checks:
+    name: Validate Prisma, TypeScript, Build & Trivy Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate API (Prisma + TypeScript)
+        working-directory: apps/api
+        run: |
+          npm ci
+          npx prisma validate
+          npx prisma generate
+          npm run build
+
+      - name: Validate Web (Typecheck + Lint + Next Build)
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_API_BASE_URL: https://api.sogia.lamthutuc.vn/api/v1
+          PUBLIC_BASE_URL: https://sogia.lamthutuc.vn
+          ALLOW_SEARCH_INDEX: "false"
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run build
+
+      - name: Trivy Secret & Vulnerability Scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+
+  migrate-supabase-and-deploy-render:
+    name: Migrate Supabase & Trigger Render Deploy
+    needs: quality-and-security-checks
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Apply Prisma Migrations on Supabase (Direct Port 5432)
+        working-directory: apps/api
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.SUPABASE_DIRECT_URL }}
+        run: |
+          npm ci
+          npx prisma migrate deploy
+
+      - name: Trigger Render Web Service Deploy Hook
+        run: |
+          curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+
+  deploy-vercel-frontend:
+    name: Deploy Next.js Front-End to Vercel
+    needs: quality-and-security-checks
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy Production to Vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN"

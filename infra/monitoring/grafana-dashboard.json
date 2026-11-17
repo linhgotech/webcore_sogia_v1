@@ -1,0 +1,41 @@
+{
+  "title": "SG-Shield Edge Reverse Proxy & WAF Observability",
+  "uid": "sg-shield-edge-v1",
+  "timezone": "Asia/Ho_Chi_Minh",
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Edge Reverse Proxy p95 Latency (seconds)",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(sg_edge_proxy_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95 Edge Latency"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "WAF Blocked Requests (403) / sec",
+      "targets": [
+        {
+          "expr": "sum(rate(sg_edge_proxy_duration_seconds_count{status_code=\"403\"}[5m]))",
+          "legendFormat": "WAF Blocks/s"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Transformed vs Passthrough Edge Traffic",
+      "targets": [
+        {
+          "expr": "sum(rate(sg_edge_proxy_duration_seconds_count[5m])) by (edge_mode)",
+          "legendFormat": "{{edge_mode}}"
+        }
+      ]
+    }
+  ]
+}

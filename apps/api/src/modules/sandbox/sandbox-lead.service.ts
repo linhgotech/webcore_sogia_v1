@@ -1,0 +1,239 @@
+import crypto from 'node:crypto';
+import * as cheerio from 'cheerio';
+import type { PrismaClient, SgLeadTier } from '@prisma/client';
+import type Redis from 'ioredis';
+import type { CreateSandboxInput, SandboxEventInput } from '../../common/validation';
+
+export interface ScoringSignals {
+  securitySeverityScore: number;
+  uxAgeScore: number;
+  previewViews: number;
+  beforeAfterToggles: number;
+  chatQuestionsCount: number;
+  ctaClicked: boolean;
+  hasContactInfo: boolean;
+}
+
+export class SandboxLeadService {
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly redis: Redis
+  ) {}
+
+  async createPreviewSandbox(input: CreateSandboxInput) {
+    const audit = await this.prisma.sgSecurityAudit.findUniqueOrThrow({
+      where: { id: input.auditId },
+      include: { targetDomain: true, snapshot: true, uiAuditReport: true },
+    });
+
+    const rawToken = crypto.randomBytes(24).toString('hex');
+    const tokenHash = this.sha256(rawToken);
+    const previewSlug = `${audit.targetDomain.domain.replace(/\./g, '-')}-${crypto
+      .randomBytes(4)
+      .toString('hex')}`;
+    const expiresAt = new Date(Date.now() + input.ttlHours * 3600 * 1000);
+    const cacheKey = `sg:sandbox:html:${previewSlug}`;
+
+    const sandbox = await this.prisma.sgPreviewSandbox.create({
+      data: {
+        targetDomainId: audit.targetDomainId,
+        auditId: audit.id,
+        accessTokenHash: tokenHash,
+        previewSlug,
+        templateKey: input.templateKey,
+        themeTokens: input.themeTokens,
+        transformedHtmlCacheKey: cacheKey,
+        disableMutations: true,
+        expiresAt,
+        status: 'ACTIVE',
+      },
+    });
+
+    const initialScore = this.computeLeadScore({
+      securitySeverityScore: Math.max(0, 100 - audit.securityScore),
+      uxAgeScore: Math.max(0, 100 - audit.uxScore),
+      previewViews: 0,
+      beforeAfterToggles: 0,
+      chatQuestionsCount: 0,
+      ctaClicked: false,
+      hasContactInfo: false,
+    });
+
+    const lead = await this.prisma.sgLead.create({
+      data: {
+        targetDomainId: audit.targetDomainId,
+        auditId: audit.id,
+        sandboxId: sandbox.id,
+        leadScore: initialScore.score,
+        leadTier: initialScore.tier,
+        scoringSignals: initialScore.signals as object,
+        pipelineStage: 'OUTREACH_SENT',
+      },
+    });
+
+    return {
+      sandboxId: sandbox.id,
+      leadId: lead.id,
+      previewSlug,
+      previewUrl: `/preview/${previewSlug}?token=${rawToken}`,
+      expiresAt: expiresAt.toISOString(),
+      robotsHeader: 'noindex, nofollow',
+    };
+  }
+
+  async getValidatedSandbox(previewSlug: string, rawToken: string) {
+    const tokenHash = this.sha256(rawToken);
+    const sandbox = await this.prisma.sgPreviewSandbox.findUnique({
+      where: { previewSlug },
+      include: {
+        targetDomain: true,
+        audit: {
+          include: { findings: true, uiAuditReport: true, snapshot: true },
+        },
+      },
+    });
+
+    if (!sandbox || sandbox.accessTokenHash !== tokenHash) {
+      return { authorized: false as const, reason: 'INVALID_TOKEN' };
+    }
+
+    if (sandbox.status !== 'ACTIVE' || sandbox.expiresAt.getTime() < Date.now()) {
+      return { authorized: false as const, reason: 'SANDBOX_EXPIRED' };
+    }
+
+    const neutralizedHtml = this.neutralizeInteractiveForms(
+      (await this.redis.get(sandbox.transformedHtmlCacheKey)) ??
+        `<main><h1>${sandbox.targetDomain.domain} - Bản xem trước giao diện SG-Shield</h1><p>${sandbox.audit.executiveSummary}</p></main>`
+    );
+
+    return {
+      authorized: true as const,
+      sandbox: {
+        id: sandbox.id,
+        previewSlug: sandbox.previewSlug,
+        domain: sandbox.targetDomain.domain,
+        templateKey: sandbox.templateKey,
+        themeTokens: sandbox.themeTokens,
+        disableMutations: sandbox.disableMutations,
+        expiresAt: sandbox.expiresAt.toISOString(),
+        securityScore: sandbox.audit.securityScore,
+        uxScore: sandbox.audit.uxScore,
+        seoScore: sandbox.audit.seoScore,
+        beforeScreenshotUrl: sandbox.audit.snapshot.screenshotBeforeUrl,
+        transformedHtml: neutralizedHtml,
+        findingsCount: sandbox.audit.findings.length,
+      },
+    };
+  }
+
+  async trackSandboxEventAndScoreLead(previewSlug: string, input: SandboxEventInput) {
+    const tokenHash = this.sha256(input.token);
+    const sandbox = await this.prisma.sgPreviewSandbox.findUnique({
+      where: { previewSlug },
+      include: { audit: true },
+    });
+
+    if (!sandbox || sandbox.accessTokenHash !== tokenHash) {
+      throw new Error('UNAUTHORIZED_SANDBOX_TOKEN');
+    }
+
+    if (input.eventType === 'PREVIEW_OPENED') {
+      await this.prisma.sgPreviewSandbox.update({
+        where: { id: sandbox.id },
+        data: { viewCount: { increment: 1 }, lastViewedAt: new Date() },
+      });
+    }
+
+    const lead = await this.prisma.sgLead.findFirst({
+      where: { sandboxId: sandbox.id },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!lead) return null;
+
+    const prev = (lead.scoringSignals ?? {}) as Partial<ScoringSignals>;
+    const updatedSignals: ScoringSignals = {
+      securitySeverityScore: prev.securitySeverityScore ?? Math.max(0, 100 - sandbox.audit.securityScore),
+      uxAgeScore: prev.uxAgeScore ?? Math.max(0, 100 - sandbox.audit.uxScore),
+      previewViews:
+        (prev.previewViews ?? 0) + (input.eventType === 'PREVIEW_OPENED' ? 1 : 0),
+      beforeAfterToggles:
+        (prev.beforeAfterToggles ?? 0) +
+        (input.eventType === 'BEFORE_AFTER_TOGGLED' ? 1 : 0),
+      chatQuestionsCount: prev.chatQuestionsCount ?? 0,
+      ctaClicked: Boolean(prev.ctaClicked || input.eventType === 'CTA_ACTIVATE_CLICKED'),
+      hasContactInfo: Boolean(
+        prev.hasContactInfo || input.contactEmail || input.contactPhone
+      ),
+    };
+
+    const { score, tier } = this.computeLeadScore(updatedSignals);
+    const shouldHandover = tier === 'HOT' && !lead.handoverTriggeredAt;
+
+    const updatedLead = await this.prisma.sgLead.update({
+      where: { id: lead.id },
+      data: {
+        contactName: input.contactName ?? lead.contactName,
+        contactEmail: input.contactEmail ?? lead.contactEmail,
+        contactPhone: input.contactPhone ?? lead.contactPhone,
+        leadScore: score,
+        leadTier: tier,
+        scoringSignals: updatedSignals as object,
+        pipelineStage: shouldHandover
+          ? 'HANDOVER_SALES'
+          : input.eventType === 'PREVIEW_OPENED' && lead.pipelineStage === 'OUTREACH_SENT'
+            ? 'PREVIEW_OPENED'
+            : lead.pipelineStage,
+        handoverTriggeredAt: shouldHandover ? new Date() : lead.handoverTriggeredAt,
+      },
+    });
+
+    return {
+      leadId: updatedLead.id,
+      leadScore: updatedLead.leadScore,
+      leadTier: updatedLead.leadTier,
+      pipelineStage: updatedLead.pipelineStage,
+      handoverTriggered: shouldHandover,
+    };
+  }
+
+  public computeLeadScore(signals: ScoringSignals): {
+    score: number;
+    tier: SgLeadTier;
+    signals: ScoringSignals;
+  } {
+    let score = 0;
+    // Security urgency (max 25 pts) + UX aging (max 15 pts)
+    score += Math.min(25, Math.round(signals.securitySeverityScore * 0.25));
+    score += Math.min(15, Math.round(signals.uxAgeScore * 0.15));
+    // Behavioral intent (max 60 pts)
+    score += Math.min(15, signals.previewViews * 5);
+    score += Math.min(10, signals.beforeAfterToggles * 5);
+    score += Math.min(15, signals.chatQuestionsCount * 5);
+    if (signals.ctaClicked) score += 15;
+    if (signals.hasContactInfo) score += 15;
+
+    const clamped = Math.min(100, score);
+    const tier: SgLeadTier = clamped >= 75 ? 'HOT' : clamped >= 40 ? 'WARM' : 'COLD';
+    return { score: clamped, tier, signals };
+  }
+
+  private neutralizeInteractiveForms(html: string): string {
+    const $ = cheerio.load(html);
+    $('form').each((_, form) => {
+      $(form).attr('data-sg-sandbox-disabled', 'true');
+      $(form).attr('action', '#');
+      $(form).attr('method', 'get');
+      $(form).attr('onsubmit', 'return false;');
+      $(form)
+        .find('button[type="submit"], input[type="submit"]')
+        .attr('disabled', 'disabled')
+        .attr('title', 'Chức năng gửi dữ liệu/thanh toán được khóa an toàn trong Bản xem trước.');
+    });
+    return $.html();
+  }
+
+  private sha256(value: string): string {
+    return crypto.createHash('sha256').update(value).digest('hex');
+  }
+}

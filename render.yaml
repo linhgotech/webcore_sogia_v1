@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: sg-shield-api
+    runtime: node
+    region: singapore
+    plan: starter
+    rootDir: apps/api
+    buildCommand: npm ci && npx prisma generate && npm run build
+    preDeployCommand: npx prisma migrate deploy
+    startCommand: npm run start
+    healthCheckPath: /api/v1/health
+    autoDeploy: false # Triggered safely via GitHub Actions after CI & DB checks pass
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "4000"
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: sg-shield-redis
+          property: connectionString
+      - key: PUBLIC_BASE_URL
+        value: https://sogia.lamthutuc.vn
+      - key: EDGE_CNAME_BASE_DOMAIN
+        value: edge.sogia.lamthutuc.vn
+      - key: CORS_ORIGINS
+        value: https://sogia.lamthutuc.vn
+      - key: IP_HASH_SALT
+        generateValue: true
+      - key: METRICS_BEARER_TOKEN
+        generateValue: true
+
+  - type: keyvalue
+    name: sg-shield-redis
+    region: singapore
+    plan: starter
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: [] # Restrict strictly to internal Render private network

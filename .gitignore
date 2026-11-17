@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Environment & Secrets (NEVER commit to GitHub)
+.env
+.env.*
+!.env.example
+
+# Build Artifacts
+dist/
+build/
+.next/
+out/
+.vercel/
+
+# Certificates & Private Keys
+*.pem
+*.key
+*.crt
+*.p12
+infra/nginx/certs/*
+
+# Logs & OS Files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+coverage/

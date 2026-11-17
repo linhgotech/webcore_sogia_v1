@@ -1,0 +1,547 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_URL")
+  extensions = [vector]
+}
+
+enum SgOrgType {
+  SME
+  HEALTHCARE
+  EDUCATION
+  RETAIL
+  PORTAL
+  AGENCY_PARTNER
+}
+
+enum SgPlanTier {
+  FREE_AUDIT
+  SHIELD_STARTER
+  EXPERIENCE_PRO
+  ENTERPRISE_EDGE
+}
+
+enum SgUserRole {
+  SUPER_ADMIN
+  AGENCY_ADMIN
+  CLIENT_OWNER
+  CLIENT_IT
+  SALES_REP
+}
+
+enum SgIndustryVertical {
+  HEALTHCARE
+  EDUCATION
+  RETAIL
+  CORPORATE
+  PORTAL
+}
+
+enum SgDiscoverySource {
+  PASSIVE_EASM
+  INBOUND_SCAN
+  AGENCY_IMPORT
+}
+
+enum SgDomainStatus {
+  DISCOVERED
+  AUDITED
+  PREVIEW_READY
+  DNS_PENDING
+  ACTIVE_PROXY
+  SUSPENDED
+}
+
+enum SgRiskLevel {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum SgFindingCategory {
+  SSL_TLS
+  SECURITY_HEADERS
+  EXPOSED_ADMIN
+  OUTDATED_TECH
+  MIXED_CONTENT
+  PII_LEAK_RISK
+  OPEN_PORT
+}
+
+enum SgFindingSeverity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+  INFO
+}
+
+enum SgSandboxStatus {
+  ACTIVE
+  EXPIRED
+  CONVERTED
+  REVOKED
+}
+
+enum SgWafMode {
+  MONITOR
+  BLOCK
+}
+
+enum SgRouteMode {
+  TRANSFORM_UI
+  PASSTHROUGH_ORIGIN
+  BLOCK_PUBLIC
+}
+
+enum SgWafAction {
+  BLOCKED
+  CHALLENGED
+  LOGGED
+}
+
+enum SgLeadTier {
+  HOT
+  WARM
+  COLD
+}
+
+enum SgPipelineStage {
+  DISCOVERED
+  OUTREACH_SENT
+  PREVIEW_OPENED
+  AI_ENGAGED
+  HANDOVER_SALES
+  WON
+  LOST
+}
+
+enum SgChatChannel {
+  PREVIEW_WIDGET
+  REPORT_WIDGET
+  ZALO_OA
+  EMAIL
+}
+
+enum SgSentiment {
+  POSITIVE
+  NEUTRAL
+  SKEPTICAL
+  URGENT
+}
+
+enum SgDocType {
+  PRICING
+  DNS_GUIDE
+  SECURITY_POLICY
+  SEO_GUARANTEE
+  FAQ
+  CLIENT_CATALOG
+}
+
+enum SgDocStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum SgSiloPillar {
+  EDGE_PROXY_SEO
+  WAF_SECURITY
+  VIRTUAL_PATCHING
+  PHISHING_DEFENSE
+}
+
+enum SgBillingCycle {
+  MONTHLY
+  ANNUAL
+}
+
+enum SgSubscriptionStatus {
+  PENDING_SETUP
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+model SgOrganization {
+  id             String             @id @default(uuid()) @db.Uuid
+  name           String             @db.VarChar(200)
+  slug           String             @unique @db.VarChar(120)
+  type           SgOrgType          @default(SME)
+  parentAgencyId String?            @map("parent_agency_id") @db.Uuid
+  planTier       SgPlanTier         @default(FREE_AUDIT) @map("plan_tier")
+  taxCode        String?            @map("tax_code") @db.VarChar(32)
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+
+  parentAgency   SgOrganization?    @relation("AgencyHierarchy", fields: [parentAgencyId], references: [id])
+  subClients     SgOrganization[]   @relation("AgencyHierarchy")
+  users          SgUser[]
+  domains        SgTargetDomain[]
+  knowledgeDocs  SgKnowledgeDocument[]
+  subscriptions  SgSubscription[]
+
+  @@index([parentAgencyId])
+  @@map("sg_organizations")
+}
+
+model SgUser {
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @map("organization_id") @db.Uuid
+  email          String          @unique @db.VarChar(255)
+  passwordHash   String          @map("password_hash") @db.VarChar(255)
+  fullName       String          @map("full_name") @db.VarChar(150)
+  role           SgUserRole      @default(CLIENT_OWNER)
+  isActive       Boolean         @default(true) @map("is_active")
+  lastLoginAt    DateTime?       @map("last_login_at")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  organization   SgOrganization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedLeads  SgLead[]
+
+  @@index([organizationId, role])
+  @@map("sg_users")
+}
+
+model SgTargetDomain {
+  id                 String               @id @default(uuid()) @db.Uuid
+  organizationId     String?              @map("organization_id") @db.Uuid
+  domain             String               @unique @db.VarChar(253)
+  canonicalOriginUrl String               @map("canonical_origin_url") @db.VarChar(512)
+  industryVertical   SgIndustryVertical   @default(CORPORATE) @map("industry_vertical")
+  discoverySource    SgDiscoverySource    @default(PASSIVE_EASM) @map("discovery_source")
+  status             SgDomainStatus       @default(DISCOVERED)
+  dnsVerified        Boolean              @default(false) @map("dns_verified")
+  cnameTarget        String               @map("cname_target") @db.VarChar(255)
+  edgeHostname       String?              @map("edge_hostname") @db.VarChar(255)
+  sslStatus          String               @default("PENDING") @map("ssl_status") @db.VarChar(40)
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+
+  organization       SgOrganization?      @relation(fields: [organizationId], references: [id])
+  crawlSnapshots     SgCrawlSnapshot[]
+  securityAudits     SgSecurityAudit[]
+  previewSandboxes   SgPreviewSandbox[]
+  proxyConfig        SgProxyConfig?
+  wafLogs            SgWafLog[]
+  leads              SgLead[]
+  subscriptions      SgSubscription[]
+
+  @@index([status, industryVertical])
+  @@index([organizationId])
+  @@map("sg_target_domains")
+}
+
+model SgCrawlSnapshot {
+  id                  String            @id @default(uuid()) @db.Uuid
+  targetDomainId      String            @map("target_domain_id") @db.Uuid
+  httpStatus          Int               @map("http_status")
+  ipAddress           String?           @map("ip_address") @db.VarChar(64)
+  sslIssuer           String?           @map("ssl_issuer") @db.VarChar(255)
+  sslExpiresAt        DateTime?         @map("ssl_expires_at")
+  openPorts           Json              @default("[]") @map("open_ports")
+  techStack           Json              @default("{}") @map("tech_stack")
+  domMetrics          Json              @default("{}") @map("dom_metrics")
+  cwvBaseline         Json              @default("{}") @map("cwv_baseline")
+  rawHtmlHash         String            @map("raw_html_hash") @db.VarChar(64)
+  screenshotBeforeUrl String?           @map("screenshot_before_url") @db.VarChar(512)
+  crawledAt           DateTime          @default(now()) @map("crawled_at")
+
+  targetDomain        SgTargetDomain    @relation(fields: [targetDomainId], references: [id], onDelete: Cascade)
+  securityAudits      SgSecurityAudit[]
+
+  @@index([targetDomainId, crawledAt(sort: Desc)])
+  @@map("sg_crawl_snapshots")
+}
+
+model SgSecurityAudit {
+  id               String              @id @default(uuid()) @db.Uuid
+  targetDomainId   String              @map("target_domain_id") @db.Uuid
+  snapshotId       String              @map("snapshot_id") @db.Uuid
+  publicSlug       String              @unique @map("public_slug") @db.VarChar(180)
+  securityScore    Int                 @map("security_score")
+  uxScore          Int                 @map("ux_score")
+  seoScore         Int                 @map("seo_score")
+  overallRiskLevel SgRiskLevel         @map("overall_risk_level")
+  executiveSummary String              @map("executive_summary") @db.Text
+  isPublicReport   Boolean             @default(true) @map("is_public_report")
+  createdAt        DateTime            @default(now()) @map("created_at")
+
+  targetDomain     SgTargetDomain      @relation(fields: [targetDomainId], references: [id], onDelete: Cascade)
+  snapshot         SgCrawlSnapshot     @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  findings         SgSecurityFinding[]
+  uiAuditReport    SgUiAuditReport?
+  previewSandboxes SgPreviewSandbox[]
+  leads            SgLead[]
+
+  @@index([targetDomainId, createdAt(sort: Desc)])
+  @@index([overallRiskLevel, isPublicReport])
+  @@map("sg_security_audits")
+}
+
+model SgSecurityFinding {
+  id                    String            @id @default(uuid()) @db.Uuid
+  auditId               String            @map("audit_id") @db.Uuid
+  category              SgFindingCategory
+  severity              SgFindingSeverity
+  title                 String            @db.VarChar(255)
+  evidenceSnippet       String            @map("evidence_snippet") @db.Text
+  businessImpact        String            @map("business_impact") @db.Text
+  virtualPatchAvailable Boolean           @default(true) @map("virtual_patch_available")
+  remediationSummary    String            @map("remediation_summary") @db.Text
+  createdAt             DateTime          @default(now()) @map("created_at")
+
+  audit                 SgSecurityAudit   @relation(fields: [auditId], references: [id], onDelete: Cascade)
+
+  @@index([auditId, severity])
+  @@map("sg_security_findings")
+}
+
+model SgUiAuditReport {
+  id                       String          @id @default(uuid()) @db.Uuid
+  auditId                  String          @unique @map("audit_id") @db.Uuid
+  mobileReadinessScore     Int             @map("mobile_readiness_score")
+  accessibilityScore       Int             @map("accessibility_score")
+  conversionFrictionPoints Json            @default("[]") @map("conversion_friction_points")
+  recommendedTemplateId    String          @map("recommended_template_id") @db.VarChar(80)
+  aiRedesignRationale      String          @map("ai_redesign_rationale") @db.Text
+  estimatedConversionLift  Decimal         @map("estimated_conversion_lift") @db.Decimal(5, 2)
+  createdAt                DateTime        @default(now()) @map("created_at")
+
+  audit                    SgSecurityAudit @relation(fields: [auditId], references: [id], onDelete: Cascade)
+
+  @@map("sg_ui_audit_reports")
+}
+
+model SgPreviewSandbox {
+  id                      String           @id @default(uuid()) @db.Uuid
+  targetDomainId          String           @map("target_domain_id") @db.Uuid
+  auditId                 String           @map("audit_id") @db.Uuid
+  accessTokenHash         String           @unique @map("access_token_hash") @db.VarChar(64)
+  previewSlug             String           @unique @map("preview_slug") @db.VarChar(180)
+  templateKey             String           @map("template_key") @db.VarChar(80)
+  themeTokens             Json             @default("{}") @map("theme_tokens")
+  transformedHtmlCacheKey String           @map("transformed_html_cache_key") @db.VarChar(255)
+  disableMutations        Boolean          @default(true) @map("disable_mutations")
+  expiresAt               DateTime         @map("expires_at")
+  viewCount               Int              @default(0) @map("view_count")
+  lastViewedAt            DateTime?        @map("last_viewed_at")
+  status                  SgSandboxStatus  @default(ACTIVE)
+  createdAt               DateTime         @default(now()) @map("created_at")
+
+  targetDomain            SgTargetDomain   @relation(fields: [targetDomainId], references: [id], onDelete: Cascade)
+  audit                   SgSecurityAudit  @relation(fields: [auditId], references: [id], onDelete: Cascade)
+  leads                   SgLead[]
+  chatSessions            SgChatSession[]
+
+  @@index([status, expiresAt])
+  @@map("sg_preview_sandboxes")
+}
+
+model SgProxyConfig {
+  id                     String              @id @default(uuid()) @db.Uuid
+  targetDomainId         String              @unique @map("target_domain_id") @db.Uuid
+  originHost             String              @map("origin_host") @db.VarChar(255)
+  originPort             Int                 @default(443) @map("origin_port")
+  originProtocol         String              @default("https") @map("origin_protocol") @db.VarChar(10)
+  preserveHostHeader     Boolean             @default(true) @map("preserve_host_header")
+  wafMode                SgWafMode           @default(BLOCK) @map("waf_mode")
+  wafParanoiaLevel       Int                 @default(2) @map("waf_paranoia_level")
+  rateLimitRpm           Int                 @default(120) @map("rate_limit_rpm")
+  cacheTtlSeconds        Int                 @default(300) @map("cache_ttl_seconds")
+  antiPhishingBadge      Boolean             @default(true) @map("anti_phishing_badge")
+  isEnabled              Boolean             @default(false) @map("is_enabled")
+  updatedAt              DateTime            @updatedAt @map("updated_at")
+
+  targetDomain           SgTargetDomain      @relation(fields: [targetDomainId], references: [id], onDelete: Cascade)
+  routes                 SgProxyRoute[]
+  domTransformRules      SgDomTransformRule[]
+
+  @@index([isEnabled])
+  @@map("sg_proxy_configs")
+}
+
+model SgProxyRoute {
+  id                  String        @id @default(uuid()) @db.Uuid
+  proxyConfigId       String        @map("proxy_config_id") @db.Uuid
+  pathPattern         String        @map("path_pattern") @db.VarChar(255)
+  routeMode           SgRouteMode   @default(TRANSFORM_UI) @map("route_mode")
+  preserveQueryString Boolean       @default(true) @map("preserve_query_string")
+  cacheBypass         Boolean       @default(false) @map("cache_bypass")
+  priority            Int           @default(100)
+  createdAt           DateTime      @default(now()) @map("created_at")
+
+  proxyConfig         SgProxyConfig @relation(fields: [proxyConfigId], references: [id], onDelete: Cascade)
+
+  @@index([proxyConfigId, priority])
+  @@map("sg_proxy_routes")
+}
+
+model SgDomTransformRule {
+  id                   String        @id @default(uuid()) @db.Uuid
+  proxyConfigId        String        @map("proxy_config_id") @db.Uuid
+  ruleName             String        @map("rule_name") @db.VarChar(120)
+  targetPathRegex      String        @map("target_path_regex") @db.VarChar(255)
+  extractionSelectors  Json          @map("extraction_selectors")
+  injectionTemplateKey String        @map("injection_template_key") @db.VarChar(80)
+  customCss            String?       @map("custom_css") @db.Text
+  stripScriptsRegex    String?       @map("strip_scripts_regex") @db.VarChar(500)
+  injectSchemaJsonld   Boolean       @default(true) @map("inject_schema_jsonld")
+  version              Int           @default(1)
+  isActive             Boolean       @default(true) @map("is_active")
+  updatedAt            DateTime      @updatedAt @map("updated_at")
+
+  proxyConfig          SgProxyConfig @relation(fields: [proxyConfigId], references: [id], onDelete: Cascade)
+
+  @@index([proxyConfigId, isActive])
+  @@map("sg_dom_transform_rules")
+}
+
+model SgWafLog {
+  id             String         @id @default(uuid()) @db.Uuid
+  targetDomainId String         @map("target_domain_id") @db.Uuid
+  clientIpHash   String         @map("client_ip_hash") @db.VarChar(64)
+  requestMethod  String         @map("request_method") @db.VarChar(10)
+  requestPath    String         @map("request_path") @db.VarChar(1024)
+  ruleId         String         @map("rule_id") @db.VarChar(64)
+  actionTaken    SgWafAction    @map("action_taken")
+  riskScore      Int            @map("risk_score")
+  userAgent      String?        @map("user_agent") @db.VarChar(512)
+  countryCode    String?        @map("country_code") @db.VarChar(8)
+  createdAt      DateTime       @default(now()) @map("created_at")
+
+  targetDomain   SgTargetDomain @relation(fields: [targetDomainId], references: [id], onDelete: Cascade)
+
+  @@index([targetDomainId, createdAt(sort: Desc)])
+  @@index([ruleId, actionTaken])
+  @@map("sg_waf_logs")
+}
+
+model SgLead {
+  id                  String            @id @default(uuid()) @db.Uuid
+  targetDomainId      String            @map("target_domain_id") @db.Uuid
+  auditId             String            @map("audit_id") @db.Uuid
+  sandboxId           String?           @map("sandbox_id") @db.Uuid
+  contactName         String?           @map("contact_name") @db.VarChar(150)
+  contactEmail        String?           @map("contact_email") @db.VarChar(255)
+  contactPhone        String?           @map("contact_phone") @db.VarChar(32)
+  companyName         String?           @map("company_name") @db.VarChar(200)
+  leadScore           Int               @default(0) @map("lead_score")
+  leadTier            SgLeadTier        @default(COLD) @map("lead_tier")
+  scoringSignals      Json              @default("{}") @map("scoring_signals")
+  pipelineStage       SgPipelineStage   @default(DISCOVERED) @map("pipeline_stage")
+  assignedSalesUserId String?           @map("assigned_sales_user_id") @db.Uuid
+  handoverTriggeredAt DateTime?         @map("handover_triggered_at")
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+
+  targetDomain        SgTargetDomain    @relation(fields: [targetDomainId], references: [id], onDelete: Cascade)
+  audit               SgSecurityAudit   @relation(fields: [auditId], references: [id], onDelete: Cascade)
+  sandbox             SgPreviewSandbox? @relation(fields: [sandboxId], references: [id])
+  assignedSalesUser   SgUser?           @relation(fields: [assignedSalesUserId], references: [id])
+  chatSessions        SgChatSession[]
+
+  @@index([leadTier, pipelineStage])
+  @@index([targetDomainId])
+  @@map("sg_leads")
+}
+
+model SgChatSession {
+  id                String            @id @default(uuid()) @db.Uuid
+  leadId            String            @map("lead_id") @db.Uuid
+  sandboxId         String?           @map("sandbox_id") @db.Uuid
+  channel           SgChatChannel     @default(PREVIEW_WIDGET)
+  intentSummary     String?           @map("intent_summary") @db.VarChar(255)
+  sentiment         SgSentiment       @default(NEUTRAL)
+  handoverRequested Boolean           @default(false) @map("handover_requested")
+  messages          Json              @default("[]")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  lead              SgLead            @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  sandbox           SgPreviewSandbox? @relation(fields: [sandboxId], references: [id])
+
+  @@index([leadId, updatedAt(sort: Desc)])
+  @@map("sg_chat_sessions")
+}
+
+model SgKnowledgeDocument {
+  id             String             @id @default(uuid()) @db.Uuid
+  organizationId String?            @map("organization_id") @db.Uuid
+  title          String             @db.VarChar(255)
+  docType        SgDocType          @map("doc_type")
+  sourceUrl      String?            @map("source_url") @db.VarChar(512)
+  checksumSha256 String             @map("checksum_sha256") @db.VarChar(64)
+  status         SgDocStatus        @default(ACTIVE)
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+
+  organization   SgOrganization?    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  chunks         SgKnowledgeChunk[]
+
+  @@index([docType, status, organizationId])
+  @@map("sg_knowledge_documents")
+}
+
+model SgKnowledgeChunk {
+  id         String                     @id @default(uuid()) @db.Uuid
+  documentId String                     @map("document_id") @db.Uuid
+  chunkIndex Int                        @map("chunk_index")
+  content    String                     @db.Text
+  metadata   Json                       @default("{}")
+  embedding  Unsupported("vector(1536)")
+  tokenCount Int                        @map("token_count")
+  createdAt  DateTime                   @default(now()) @map("created_at")
+
+  document   SgKnowledgeDocument        @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, chunkIndex])
+  @@map("sg_knowledge_chunks")
+}
+
+model SgSeoContent {
+  id                String       @id @default(uuid()) @db.Uuid
+  slug              String       @unique @db.VarChar(200)
+  siloPillar        SgSiloPillar @map("silo_pillar")
+  title             String       @db.VarChar(255)
+  metaDescription   String       @map("meta_description") @db.VarChar(320)
+  canonicalUrl      String       @map("canonical_url") @db.VarChar(512)
+  schemaJsonld      Json         @map("schema_jsonld")
+  bodyMdx           String       @map("body_mdx") @db.Text
+  authorExpertName  String       @map("author_expert_name") @db.VarChar(120)
+  authorCredentials String       @map("author_credentials") @db.VarChar(255)
+  internalLinks     Json         @default("[]") @map("internal_links")
+  publishedAt       DateTime?    @map("published_at")
+  isPublished       Boolean      @default(false) @map("is_published")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+
+  @@index([siloPillar, isPublished])
+  @@map("sg_seo_contents")
+}
+
+model SgSubscription {
+  id                String               @id @default(uuid()) @db.Uuid
+  organizationId    String               @map("organization_id") @db.Uuid
+  targetDomainId    String               @map("target_domain_id") @db.Uuid
+  planTier          SgPlanTier           @map("plan_tier")
+  setupFeeVnd       BigInt               @map("setup_fee_vnd")
+  monthlyArrVnd     BigInt               @map("monthly_arr_vnd")
+  billingCycle      SgBillingCycle       @default(ANNUAL) @map("billing_cycle")
+  upsellAddons      Json                 @default("[]") @map("upsell_addons")
+  status            SgSubscriptionStatus @default(PENDING_SETUP)
+  currentPeriodEnd  DateTime?            @map("current_period_end")
+  createdAt         DateTime             @default(now()) @map("created_at")
+
+  organization      SgOrganization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  targetDomain      SgTargetDomain       @relation(fields: [targetDomainId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status])
+  @@map("sg_subscriptions")
+}

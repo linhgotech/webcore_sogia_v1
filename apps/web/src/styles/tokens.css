@@ -1,0 +1,28 @@
+:root {
+  /* Brand & Trust Palette */
+  --sg-navy-950: #0A1628;
+  --sg-navy-900: #112240;
+  --sg-navy-700: #1E3A5F;
+  --sg-emerald-500: #10B981;
+  --sg-emerald-600: #059669;
+  --sg-amber-500: #F59E0B;
+  --sg-red-500: #EF4444;
+
+  /* Neutrals */
+  --sg-surface: #F8FAFC;
+  --sg-card: #FFFFFF;
+  --sg-text-primary: #0F172A;
+  --sg-text-secondary: #475569;
+  --sg-border: #E2E8F0;
+
+  /* Typography */
+  --sg-font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --sg-font-sans: 'Inter', system-ui, sans-serif;
+  --sg-font-mono: 'JetBrains Mono', monospace;
+
+  /* Radius & Elevation */
+  --sg-radius-md: 10px;
+  --sg-radius-lg: 16px;
+  --sg-shadow-card: 0 4px 20px rgba(10, 22, 40, 0.06);
+  --sg-shadow-float: 0 16px 40px rgba(10, 22, 40, 0.24);
+}
