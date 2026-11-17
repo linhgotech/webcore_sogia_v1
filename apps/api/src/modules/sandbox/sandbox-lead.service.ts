@@ -17,7 +17,12 @@ export interface ScoringSignals {
 export class SandboxLeadService {
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly redis: CacheClient
+    private readonly redis: CacheClient,
+    private readonly regeneratePreviewHtml?: (
+      originUrl: string,
+      domain: string,
+      templateKey: string
+    ) => Promise<string>
   ) {}
 
   async createPreviewSandbox(input: CreateSandboxInput) {
@@ -71,11 +76,23 @@ export class SandboxLeadService {
       },
     });
 
+    const chatSession = await this.prisma.sgChatSession.create({
+      data: {
+        leadId: lead.id,
+        sandboxId: sandbox.id,
+        channel: 'PREVIEW_WIDGET',
+        intentSummary: `Khởi tạo phiên xem trước cho ${audit.targetDomain.domain}`,
+        messages: [],
+      },
+    });
+
     return {
       sandboxId: sandbox.id,
       leadId: lead.id,
+      chatSessionId: chatSession.id,
+      cacheKey,
       previewSlug,
-      previewUrl: `/preview/${previewSlug}?token=${rawToken}`,
+      previewUrl: `/preview/${previewSlug}?token=${rawToken}&sessionId=${chatSession.id}`,
       expiresAt: expiresAt.toISOString(),
       robotsHeader: 'noindex, nofollow',
     };
@@ -87,6 +104,10 @@ export class SandboxLeadService {
       where: { previewSlug },
       include: {
         targetDomain: true,
+        chatSessions: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
         audit: {
           include: { findings: true, uiAuditReport: true, snapshot: true },
         },
@@ -101,9 +122,23 @@ export class SandboxLeadService {
       return { authorized: false as const, reason: 'SANDBOX_EXPIRED' };
     }
 
+    let rawTransformed = await this.redis.get(sandbox.transformedHtmlCacheKey);
+    if (!rawTransformed && this.regeneratePreviewHtml) {
+      try {
+        rawTransformed = await this.regeneratePreviewHtml(
+          sandbox.targetDomain.canonicalOriginUrl,
+          sandbox.targetDomain.domain,
+          sandbox.templateKey
+        );
+        await this.redis.set(sandbox.transformedHtmlCacheKey, rawTransformed, 'EX', 24 * 3600);
+      } catch {
+        rawTransformed = null;
+      }
+    }
+
     const neutralizedHtml = this.neutralizeInteractiveForms(
-      (await this.redis.get(sandbox.transformedHtmlCacheKey)) ??
-        `<main><h1>${sandbox.targetDomain.domain} - Bản xem trước giao diện SG-Shield</h1><p>${sandbox.audit.executiveSummary}</p></main>`
+      rawTransformed ??
+        `<main style="font-family:Inter,sans-serif;padding:32px;max-width:960px;margin:0 auto"><h1>${sandbox.targetDomain.domain} — Bản xem trước SG-Shield</h1><p>${sandbox.audit.executiveSummary}</p></main>`
     );
 
     return {
@@ -111,6 +146,7 @@ export class SandboxLeadService {
       sandbox: {
         id: sandbox.id,
         previewSlug: sandbox.previewSlug,
+        chatSessionId: sandbox.chatSessions[0]?.id ?? null,
         domain: sandbox.targetDomain.domain,
         templateKey: sandbox.templateKey,
         themeTokens: sandbox.themeTokens,

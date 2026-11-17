@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import SiteHeader from '../../../components/SiteHeader';
 import type { DigitalHealthReportDto } from '../../../lib/api-client';
 
 const DigitalHealthReportClient = dynamic(
@@ -82,7 +83,9 @@ export default async function DigitalHealthReportPage({
   const initialReport = await fetchReportServer(slug);
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+      <SiteHeader />
+      <main>
       {initialReport?.jsonLd && (
         <script
           type="application/ld+json"
@@ -114,6 +117,7 @@ export default async function DigitalHealthReportPage({
       </nav>
 
       <DigitalHealthReportClient slug={slug} initialData={initialReport ?? undefined} />
-    </main>
+      </main>
+    </div>
   );
 }

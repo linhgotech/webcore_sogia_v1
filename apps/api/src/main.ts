@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { PrismaClient } from '@prisma/client';
 import client from '@prometheus-io/client';
+import { z } from 'zod';
 import {
   ChatMessageSchema,
   CreateSandboxSchema,
@@ -16,6 +17,7 @@ import { EdgeProxyService } from './modules/proxy/edge-proxy.service';
 import { SandboxLeadService } from './modules/sandbox/sandbox-lead.service';
 import { SeoMetadataService } from './modules/seo/seo-metadata.service';
 import { KnowledgeRagService } from './modules/rag/knowledge-rag.service';
+import { PassiveEasmService } from './modules/easm/passive-easm.service';
 
 const prisma = new PrismaClient();
 const redis = createCacheClient();
@@ -67,9 +69,36 @@ const metricsBearerToken = process.env.METRICS_BEARER_TOKEN;
 
 const rateLimiter = new SlidingWindowRateLimiter(redis);
 const edgeProxyService = new EdgeProxyService(prisma, redis, ipSalt);
-const sandboxLeadService = new SandboxLeadService(prisma, redis);
+const sandboxLeadService = new SandboxLeadService(
+  prisma,
+  redis,
+  async (originUrl, domain, templateKey) => {
+    await assertSafePublicOrigin(originUrl);
+    const res = await fetch(originUrl, {
+      headers: { 'user-agent': 'SG-Shield-Preview-Engine/1.0' },
+      signal: AbortSignal.timeout(5000),
+    });
+    const html = (await res.text()).slice(0, 512_000);
+    return edgeProxyService.transformHtmlWithPreservedSeo(html, {
+      domain,
+      originalUrl: originUrl,
+      selectorsRaw: {},
+      templateKey,
+      customCss: '',
+      injectJsonLd: true,
+      antiPhishingBadge: true,
+    });
+  }
+);
 const seoMetadataService = new SeoMetadataService(prisma, publicBaseUrl);
 const knowledgeRagService = new KnowledgeRagService(prisma, sandboxLeadService);
+const passiveEasmService = new PassiveEasmService(
+  prisma,
+  redis,
+  edgeProxyService,
+  sandboxLeadService,
+  edgeCnameBaseDomain
+);
 
 app.get('/api/v1/health', async () => {
   await prisma.$queryRaw`SELECT 1`;
@@ -104,35 +133,206 @@ app.post('/api/v1/audits/scan', async (request, reply) => {
     return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
   }
 
-  const originUrl = `https://${parsed.data.domain}`;
   try {
-    await assertSafePublicOrigin(originUrl);
+    const diagnosis = await passiveEasmService.scanAndDiagnoseDomain({
+      domain: parsed.data.domain,
+      industryVertical: parsed.data.industryVertical,
+      discoverySource: parsed.data.discoverySource,
+    });
+    return reply.status(201).send(diagnosis);
   } catch (err) {
     if (err instanceof SsrfBlockedError) {
       return reply.status(400).send({ error: 'SSRF_BLOCKED', message: err.message });
     }
-    throw err;
+    request.log.error(err);
+    return reply.status(502).send({
+      error: 'SCAN_EXECUTION_FAILED',
+      message: 'Không thể hoàn tất thu thập thụ động cho tên miền này. Vui lòng kiểm tra lại DNS công khai.',
+    });
+  }
+});
+
+app.get('/api/v1/reports', async () => {
+  const audits = await prisma.sgSecurityAudit.findMany({
+    where: { isPublicReport: true },
+    orderBy: { createdAt: 'desc' },
+    take: 30,
+    include: {
+      targetDomain: true,
+      _count: { select: { findings: true } },
+      previewSandboxes: {
+        where: { status: 'ACTIVE' },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+      },
+    },
+  });
+
+  return {
+    items: audits.map((a) => ({
+      auditId: a.id,
+      publicSlug: a.publicSlug,
+      domain: a.targetDomain.domain,
+      industryVertical: a.targetDomain.industryVertical,
+      domainStatus: a.targetDomain.status,
+      securityScore: a.securityScore,
+      uxScore: a.uxScore,
+      seoScore: a.seoScore,
+      overallRiskLevel: a.overallRiskLevel,
+      findingsCount: a._count.findings,
+      hasActiveSandbox: a.previewSandboxes.length > 0,
+      createdAt: a.createdAt,
+    })),
+  };
+});
+
+app.get('/api/v1/dashboard/overview', async () => {
+  const [
+    totalDomains,
+    totalAudits,
+    totalSandboxes,
+    hotLeadsCount,
+    warmLeadsCount,
+    totalWafBlocked,
+    recentLeads,
+    recentDomains,
+    recentWafLogs,
+  ] = await Promise.all([
+    prisma.sgTargetDomain.count(),
+    prisma.sgSecurityAudit.count(),
+    prisma.sgPreviewSandbox.count({ where: { status: 'ACTIVE' } }),
+    prisma.sgLead.count({ where: { leadTier: 'HOT' } }),
+    prisma.sgLead.count({ where: { leadTier: 'WARM' } }),
+    prisma.sgWafLog.count({ where: { actionTaken: 'BLOCKED' } }),
+    prisma.sgLead.findMany({
+      orderBy: [{ leadScore: 'desc' }, { updatedAt: 'desc' }],
+      take: 15,
+      include: {
+        targetDomain: true,
+        audit: { select: { publicSlug: true, securityScore: true, uxScore: true } },
+      },
+    }),
+    prisma.sgTargetDomain.findMany({
+      orderBy: { updatedAt: 'desc' },
+      take: 15,
+      include: { proxyConfig: true },
+    }),
+    prisma.sgWafLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 15,
+      include: { targetDomain: { select: { domain: true } } },
+    }),
+  ]);
+
+  return {
+    kpis: {
+      totalDomains,
+      totalAudits,
+      totalSandboxes,
+      hotLeadsCount,
+      warmLeadsCount,
+      totalWafBlocked,
+    },
+    recentLeads: recentLeads.map((l) => ({
+      id: l.id,
+      domain: l.targetDomain.domain,
+      reportSlug: l.audit.publicSlug,
+      securityScore: l.audit.securityScore,
+      uxScore: l.audit.uxScore,
+      leadScore: l.leadScore,
+      leadTier: l.leadTier,
+      pipelineStage: l.pipelineStage,
+      updatedAt: l.updatedAt,
+    })),
+    recentDomains: recentDomains.map((d) => ({
+      id: d.id,
+      domain: d.domain,
+      status: d.status,
+      industryVertical: d.industryVertical,
+      cnameTarget: d.cnameTarget,
+      proxyEnabled: d.proxyConfig?.isEnabled ?? false,
+      wafMode: d.proxyConfig?.wafMode ?? 'BLOCK',
+      updatedAt: d.updatedAt,
+    })),
+    recentWafLogs: recentWafLogs.map((w) => ({
+      id: w.id,
+      domain: w.targetDomain.domain,
+      method: w.requestMethod,
+      path: w.requestPath,
+      ruleId: w.ruleId,
+      actionTaken: w.actionTaken,
+      riskScore: w.riskScore,
+      createdAt: w.createdAt,
+    })),
+  };
+});
+
+app.post('/api/v1/proxy/activate', async (request, reply) => {
+  const schema = z.object({
+    targetDomainId: z.string().uuid(),
+    wafMode: z.enum(['MONITOR', 'BLOCK']).default('BLOCK'),
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
   }
 
-  const targetDomain = await prisma.sgTargetDomain.upsert({
-    where: { domain: parsed.data.domain },
+  const domainRecord = await prisma.sgTargetDomain.findUnique({
+    where: { id: parsed.data.targetDomainId },
+  });
+  if (!domainRecord) {
+    return reply.status(404).send({ error: 'DOMAIN_NOT_FOUND' });
+  }
+
+  const originUrl = new URL(domainRecord.canonicalOriginUrl);
+  const proxyConfig = await prisma.sgProxyConfig.upsert({
+    where: { targetDomainId: domainRecord.id },
     create: {
-      domain: parsed.data.domain,
-      canonicalOriginUrl: originUrl,
-      industryVertical: parsed.data.industryVertical,
-      discoverySource: parsed.data.discoverySource,
-      cnameTarget: `edge-${parsed.data.domain.replace(/\./g, '-')}.${edgeCnameBaseDomain}`,
-      status: 'DISCOVERED',
+      targetDomainId: domainRecord.id,
+      originHost: originUrl.hostname,
+      originPort: originUrl.port ? Number(originUrl.port) : originUrl.protocol === 'https:' ? 443 : 80,
+      originProtocol: originUrl.protocol.replace(':', ''),
+      wafMode: parsed.data.wafMode,
+      isEnabled: true,
+      antiPhishingBadge: true,
+      routes: {
+        create: [
+          { pathPattern: '/wp-admin/*', routeMode: 'BLOCK_PUBLIC', priority: 10 },
+          { pathPattern: '/*', routeMode: 'TRANSFORM_UI', priority: 100 },
+        ],
+      },
+      domTransformRules: {
+        create: [
+          {
+            ruleName: 'Default Modern Responsive Edge Shell',
+            targetPathRegex: '^/.*$',
+            extractionSelectors: {},
+            injectionTemplateKey: 'modern-corporate-v1',
+            injectSchemaJsonld: true,
+            isActive: true,
+          },
+        ],
+      },
     },
-    update: { updatedAt: new Date() },
+    update: {
+      wafMode: parsed.data.wafMode,
+      isEnabled: true,
+    },
   });
 
-  return reply.status(202).send({
-    targetDomainId: targetDomain.id,
-    domain: targetDomain.domain,
-    status: targetDomain.status,
-    message: 'Đã đưa tên miền vào hàng đợi thu thập thụ động (Passive EASM).',
+  await prisma.sgTargetDomain.update({
+    where: { id: domainRecord.id },
+    data: { status: 'ACTIVE_PROXY', dnsVerified: true },
   });
+
+  return {
+    proxyConfigId: proxyConfig.id,
+    domain: domainRecord.domain,
+    status: 'ACTIVE_PROXY',
+    wafMode: proxyConfig.wafMode,
+    testEdgePath: `/edge-proxy/`,
+    cnameTarget: domainRecord.cnameTarget,
+  };
 });
 
 app.get<{ Params: { slug: string } }>('/api/v1/reports/:slug', async (request, reply) => {

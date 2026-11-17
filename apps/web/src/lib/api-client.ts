@@ -44,6 +44,7 @@ export interface DigitalHealthReportDto {
 export interface PreviewSandboxDto {
   id: string;
   previewSlug: string;
+  chatSessionId: string | null;
   domain: string;
   templateKey: string;
   disableMutations: boolean;
@@ -54,6 +55,81 @@ export interface PreviewSandboxDto {
   beforeScreenshotUrl: string | null;
   transformedHtml: string;
   findingsCount: number;
+}
+
+export interface ScanDiagnosisDto {
+  targetDomainId: string;
+  auditId: string;
+  domain: string;
+  status: string;
+  reportSlug: string;
+  reportUrl: string;
+  previewSlug: string;
+  previewUrl: string;
+  chatSessionId: string;
+  securityScore: number;
+  uxScore: number;
+  seoScore: number;
+  overallRiskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  findingsCount: number;
+  message: string;
+}
+
+export interface ReportSummaryItemDto {
+  auditId: string;
+  publicSlug: string;
+  domain: string;
+  industryVertical: string;
+  domainStatus: string;
+  securityScore: number;
+  uxScore: number;
+  seoScore: number;
+  overallRiskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  findingsCount: number;
+  hasActiveSandbox: boolean;
+  createdAt: string;
+}
+
+export interface DashboardOverviewDto {
+  kpis: {
+    totalDomains: number;
+    totalAudits: number;
+    totalSandboxes: number;
+    hotLeadsCount: number;
+    warmLeadsCount: number;
+    totalWafBlocked: number;
+  };
+  recentLeads: Array<{
+    id: string;
+    domain: string;
+    reportSlug: string;
+    securityScore: number;
+    uxScore: number;
+    leadScore: number;
+    leadTier: 'HOT' | 'WARM' | 'COLD';
+    pipelineStage: string;
+    updatedAt: string;
+  }>;
+  recentDomains: Array<{
+    id: string;
+    domain: string;
+    status: string;
+    industryVertical: string;
+    cnameTarget: string;
+    proxyEnabled: boolean;
+    wafMode: string;
+    updatedAt: string;
+  }>;
+  recentWafLogs: Array<{
+    id: string;
+    domain: string;
+    method: string;
+    path: string;
+    ruleId: string;
+    actionTaken: string;
+    riskScore: number;
+    createdAt: string;
+  }>;
 }
 
 export interface ApiErrorNormalized {

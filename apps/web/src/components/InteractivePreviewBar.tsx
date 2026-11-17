@@ -33,7 +33,8 @@ export default function InteractivePreviewBar({
   chatSessionId,
 }: InteractivePreviewBarProps) {
   const { data: sandbox, isLoading, isError, error } = usePreviewSandbox(previewSlug, token);
-  const chatMutation = useSendCustomerChat(chatSessionId);
+  const effectiveSessionId = sandbox?.chatSessionId ?? chatSessionId;
+  const chatMutation = useSendCustomerChat(effectiveSessionId);
 
   const [viewMode, setViewMode] = useState<'AFTER' | 'BEFORE'>('AFTER');
   const [viewport, setViewport] = useState<'DESKTOP' | 'MOBILE'>('DESKTOP');

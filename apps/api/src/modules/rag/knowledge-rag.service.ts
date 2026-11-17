@@ -33,6 +33,8 @@ export class KnowledgeRagService {
       };
     }
 
+    await this.ensureBaselineKnowledge();
+
     // Retrieve top-k knowledge chunks from sg_knowledge_chunks joined with sg_knowledge_documents
     const matchedChunks = await this.searchKnowledgeChunks(input.message);
     const reply = this.composeGroundedReply(input.message, matchedChunks);
@@ -43,7 +45,14 @@ export class KnowledgeRagService {
     });
 
     if (!session) {
-      throw new Error('CHAT_SESSION_NOT_FOUND');
+      return {
+        sessionId,
+        reply,
+        citations: matchedChunks.map((c) => ({ title: c.title, docType: c.doc_type })),
+        leadScore: 0,
+        leadTier: 'COLD' as const,
+        handoverTriggered: false,
+      };
     }
 
     const existingMessages = Array.isArray(session.messages) ? session.messages : [];
@@ -110,6 +119,64 @@ export class KnowledgeRagService {
       leadTier: tier,
       handoverTriggered,
     };
+  }
+
+  private async ensureBaselineKnowledge(): Promise<void> {
+    const existingCount = await this.prisma.sgKnowledgeDocument.count();
+    if (existingCount > 0) return;
+
+    const seeds = [
+      {
+        title: 'Bảng giá Gói Shield Starter & Experience Pro',
+        docType: 'PRICING' as const,
+        checksum: 'seed-pricing-v1',
+        content:
+          'Chi phí gồm phí thiết lập chuyển đổi giao diện biên 1 lần từ 4.900.000đ và thuê bao duy trì WAF 24/7 + CDN từ 1.500.000đ/tháng (hoặc gói Experience Pro 2.900.000đ/tháng bao gồm tối ưu giao diện Mobile + Virtual Patching).',
+      },
+      {
+        title: 'Cam kết giữ nguyên 100% URL cũ & Thứ hạng SEO',
+        docType: 'SEO_GUARANTEE' as const,
+        checksum: 'seed-seo-v1',
+        content:
+          'SG-Shield sử dụng Smart Reverse Proxy tại lớp biên nên toàn bộ đường dẫn URL cũ, cấu trúc link nội bộ, thẻ Canonical và quy trình nhập bài trên CMS cũ của doanh nghiệp được giữ nguyên 100%, không cần viết lại mã nguồn.',
+      },
+      {
+        title: 'Quy trình trỏ DNS CNAME kích hoạt 15 phút',
+        docType: 'DNS_GUIDE' as const,
+        checksum: 'seed-dns-v1',
+        content:
+          'Chỉ cần trỏ bản ghi DNS CNAME tên miền về máy chủ Edge SG-Shield, hệ thống tự cấp SSL TLS 1.3 và bật tường lửa WAF chặn SQLi/XSS trong 15 phút với 0 giây downtime.',
+      },
+      {
+        title: 'Chính sách Passive EASM & Tuân thủ Nghị định 13/2023/NĐ-CP',
+        docType: 'SECURITY_POLICY' as const,
+        checksum: 'seed-security-v1',
+        content:
+          'Hệ thống chỉ thu thập thụ động bề mặt công khai (HTTP Header, SSL, cấu trúc HTML), tuyệt đối không xâm nhập máy chủ gốc. Mọi địa chỉ IP truy cập qua WAF được băm ẩn danh HMAC-SHA256 theo Nghị định 13/2023/NĐ-CP.',
+      },
+    ];
+
+    for (const s of seeds) {
+      const doc = await this.prisma.sgKnowledgeDocument.create({
+        data: {
+          title: s.title,
+          docType: s.docType,
+          checksumSha256: s.checksum,
+          status: 'ACTIVE',
+        },
+      });
+      await this.prisma.$executeRaw`
+        INSERT INTO sg_knowledge_chunks (document_id, chunk_index, content, metadata, embedding, token_count)
+        VALUES (
+          ${doc.id}::uuid,
+          0,
+          ${s.content},
+          ${JSON.stringify({ docType: s.docType, language: 'vi' })}::jsonb,
+          array_fill(0, ARRAY[1536])::vector(1536),
+          64
+        )
+      `;
+    }
   }
 
   private async searchKnowledgeChunks(queryText: string): Promise<RagChunkMatch[]> {
