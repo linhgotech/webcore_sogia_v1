@@ -1,10 +1,10 @@
-import * as cheerio from 'cheerio';
-import sanitizeHtml from 'sanitize-html';
 import type { PrismaClient } from '@prisma/client';
 import type { CacheClient } from '../../common/redis-client';
 import { assertSafePublicOrigin, SsrfBlockedError } from '../../common/ssrf-guard';
 import { hashClientIp, SlidingWindowRateLimiter } from '../../common/rate-limiter';
 import { ExtractionSelectorsSchema } from '../../common/validation';
+import { extractStructuredSiteContent } from './dom-extractor';
+import { renderLuxuryIndustryHtml } from './industry-templates';
 
 export interface EdgeProxyRequest {
   host: string;
@@ -232,105 +232,14 @@ export class EdgeProxyService {
       antiPhishingBadge: boolean;
     }
   ): string {
-    const selectors = ExtractionSelectorsSchema.parse(opts.selectorsRaw ?? {});
-    const $ = cheerio.load(rawHtml);
-
-    const pageTitle = $(selectors.title).first().text().trim() || opts.domain;
-    const metaDesc =
-      $(selectors.metaDescription).attr('content')?.trim() ||
-      `Trang thông tin chính thức của ${opts.domain} được bảo vệ bởi SG-Shield Edge WAF.`;
-    const canonicalHref = $(selectors.canonical).attr('href')?.trim() || opts.originalUrl;
-
-    const navLinks: Array<{ href: string; label: string }> = [];
-    $(selectors.navItems).each((_, el) => {
-      const href = $(el).attr('href');
-      const label = $(el).text().trim();
-      if (href && label && !href.toLowerCase().startsWith('javascript:')) {
-        navLinks.push({ href, label });
-      }
+    ExtractionSelectorsSchema.parse(opts.selectorsRaw ?? {});
+    const structured = extractStructuredSiteContent(rawHtml, opts.domain, opts.originalUrl);
+    return renderLuxuryIndustryHtml(structured, {
+      templateKey: opts.templateKey,
+      customCss: opts.customCss,
+      injectJsonLd: opts.injectJsonLd,
+      antiPhishingBadge: opts.antiPhishingBadge,
     });
-
-    const rawMainHtml = $(selectors.mainContent).first().html() || $('body').html() || '';
-    const safeMainHtml = sanitizeHtml(rawMainHtml, {
-      allowedTags: sanitizeHtml.defaults.allowedTags.concat([
-        'img',
-        'section',
-        'article',
-        'header',
-        'footer',
-        'figure',
-        'figcaption',
-        'h1',
-        'h2',
-      ]),
-      allowedAttributes: {
-        ...sanitizeHtml.defaults.allowedAttributes,
-        img: ['src', 'alt', 'width', 'height', 'loading'],
-        a: ['href', 'title', 'target', 'rel'],
-        '*': ['class'],
-      },
-      allowedSchemes: ['http', 'https', 'mailto', 'tel'],
-    });
-
-    const escapedTitle = this.escapeHtml(pageTitle);
-    const escapedDesc = this.escapeHtml(metaDesc);
-    const escapedCanonical = this.escapeHtml(canonicalHref);
-
-    const jsonLdBlock = opts.injectJsonLd
-      ? `<script type="application/ld+json">${JSON.stringify({
-          '@context': 'https://schema.org',
-          '@type': 'WebPage',
-          name: pageTitle,
-          description: metaDesc,
-          url: canonicalHref,
-          publisher: { '@type': 'Organization', name: opts.domain },
-        })}</script>`
-      : '';
-
-    const shieldBanner = opts.antiPhishingBadge
-      ? `<div role="status" style="background:#0A1628;color:#10B981;font-size:13px;padding:8px 16px;text-align:center;border-bottom:1px solid #1E3A5F">✓ Kết nối chính chủ xác thực &amp; bảo vệ 24/7 bởi <strong>SG-Shield Edge</strong></div>`
-      : '';
-
-    const navHtml = navLinks
-      .slice(0, 8)
-      .map(
-        (item) =>
-          `<a href="${this.escapeHtml(item.href)}" style="color:#E2E8F0;text-decoration:none;font-weight:500">${this.escapeHtml(item.label)}</a>`
-      )
-      .join('');
-
-    return `<!doctype html>
-<html lang="vi">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapedTitle}</title>
-  <meta name="description" content="${escapedDesc}" />
-  <link rel="canonical" href="${escapedCanonical}" />
-  ${jsonLdBlock}
-  <style>
-    body{margin:0;font-family:Inter,system-ui,sans-serif;background:#F8FAFC;color:#0F172A;line-height:1.65}
-    .sg-header{background:#0A1628;padding:16px 24px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px}
-    .sg-nav{display:flex;gap:20px;flex-wrap:wrap}
-    .sg-container{max-width:1120px;margin:32px auto;padding:0 20px}
-    .sg-card{background:#FFFFFF;border:1px solid #E2E8F0;border-radius:16px;padding:32px;box-shadow:0 4px 20px rgba(10,22,40,0.06)}
-    .sg-card img{max-width:100%;height:auto;border-radius:10px}
-    ${opts.customCss}
-  </style>
-</head>
-<body data-sg-template="${this.escapeHtml(opts.templateKey)}">
-  ${shieldBanner}
-  <header class="sg-header">
-    <strong style="color:#FFFFFF;font-size:18px">${this.escapeHtml(opts.domain)}</strong>
-    <nav class="sg-nav" aria-label="Điều hướng chính">${navHtml}</nav>
-  </header>
-  <main class="sg-container">
-    <article class="sg-card">
-      ${safeMainHtml}
-    </article>
-  </main>
-</body>
-</html>`;
   }
 
   private async loadCachedProxyConfig(domain: string) {
@@ -387,14 +296,5 @@ export class EdgeProxyService {
   private matchWildcardPath(pattern: string, pathname: string): boolean {
     const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
     return new RegExp(`^${escaped}$`).test(pathname);
-  }
-
-  private escapeHtml(str: string): string {
-    return str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
   }
 }

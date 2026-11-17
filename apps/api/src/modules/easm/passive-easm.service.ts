@@ -6,6 +6,8 @@ import type { PrismaClient, SgIndustryVertical, SgDiscoverySource, SgRiskLevel }
 import type { CacheClient } from '../../common/redis-client';
 import { assertSafePublicOrigin, isPrivateOrReservedIp, SsrfBlockedError } from '../../common/ssrf-guard';
 import type { EdgeProxyService } from '../proxy/edge-proxy.service';
+import { extractStructuredSiteContent } from '../proxy/dom-extractor';
+import { renderLuxuryIndustryHtml } from '../proxy/industry-templates';
 import type { SandboxLeadService } from '../sandbox/sandbox-lead.service';
 
 interface TlsInspectionResult {
@@ -335,13 +337,37 @@ export class PassiveEasmService {
       },
     });
 
-    // Generate live transformed preview HTML from real origin HTML
-    const transformedPreviewHtml = this.edgeProxyService.transformHtmlWithPreservedSeo(html, {
-      domain: params.domain,
-      originalUrl: fetchResult.finalUrl,
-      selectorsRaw: {},
+    // Normalize homepage into sg_crawled_pages & auto-seed discovered external prospects into sg_prospect_fishpond
+    const homeStructured = extractStructuredSiteContent(html, params.domain, fetchResult.finalUrl);
+    const homeMetrics = this.computeNormalizedPageAudit({
+      url: fetchResult.finalUrl,
+      path: '/',
+      pageType: 'HOME',
+      statusCode: fetchResult.statusCode,
+      ttfbMs: fetchResult.ttfbMs,
+      headers: fetchResult.headers,
+      html,
+      structured: homeStructured,
+    });
+
+    await this.prisma.sgCrawledPage.create({
+      data: {
+        auditId: audit.id,
+        targetDomainId: targetDomain.id,
+        ...homeMetrics,
+        structuredContent: homeStructured as object,
+      },
+    });
+
+    await this.harvestOutboundDomainsToFishpond(
+      homeStructured.discoveredExternalDomains,
+      params.domain,
+      params.industryVertical
+    );
+
+    // Generate live luxury transformed preview HTML from extracted real content
+    const transformedPreviewHtml = renderLuxuryIndustryHtml(homeStructured, {
       templateKey: recommendedTemplateId,
-      customCss: '',
       injectJsonLd: true,
       antiPhishingBadge: true,
     });
@@ -353,7 +379,7 @@ export class PassiveEasmService {
       themeTokens: {
         primaryColor: '#0A1628',
         accentColor: '#10B981',
-        brandName: titleText.slice(0, 80) || params.domain,
+        brandName: homeStructured.brandName.slice(0, 80) || params.domain,
       },
     });
 
@@ -379,8 +405,245 @@ export class PassiveEasmService {
       seoScore,
       overallRiskLevel,
       findingsCount: findings.length,
-      message: `Đã hoàn tất chẩn đoán thụ động cho ${params.domain} (${findings.length} phát hiện bề mặt).`,
+      discoveredSubpagesCount: homeStructured.discoveredInternalLinks.length,
+      message: `Đã hoàn tất chẩn đoán thụ động cho ${params.domain} (${findings.length} phát hiện bề mặt, phát hiện ${homeStructured.discoveredInternalLinks.length} trang con).`,
     };
+  }
+
+  async deepScanAuditPages(auditId: string, maxPages = 10) {
+    const audit = await this.prisma.sgSecurityAudit.findUniqueOrThrow({
+      where: { id: auditId },
+      include: {
+        targetDomain: true,
+        crawledPages: { where: { path: '/' }, take: 1 },
+      },
+    });
+
+    const homePage = audit.crawledPages[0];
+    let links =
+      ((homePage?.structuredContent as { discoveredInternalLinks?: Array<{ url: string; path: string; pageType: string }> } | null)
+        ?.discoveredInternalLinks ?? []);
+
+    if (links.length === 0) {
+      const originRes = await this.safeFetchPublicHtml(audit.targetDomain.canonicalOriginUrl);
+      const structured = extractStructuredSiteContent(
+        originRes.body,
+        audit.targetDomain.domain,
+        originRes.finalUrl
+      );
+      links = structured.discoveredInternalLinks;
+    }
+
+    const targets = links.slice(0, Math.min(15, Math.max(1, maxPages)));
+    const results: Array<{ path: string; pageType: string; httpStatus: number; seoScore: number; uxScore: number }> = [];
+
+    // Process in controlled batches of 3 to stay respectful and within memory limits
+    for (let i = 0; i < targets.length; i += 3) {
+      const batch = targets.slice(i, i + 3);
+      const batchSettled = await Promise.all(
+        batch.map(async (target) => {
+          try {
+            const res = await this.safeFetchPublicHtml(target.url);
+            const structured = extractStructuredSiteContent(
+              res.body,
+              audit.targetDomain.domain,
+              res.finalUrl
+            );
+            const normalized = this.computeNormalizedPageAudit({
+              url: res.finalUrl,
+              path: target.path,
+              pageType: target.pageType,
+              statusCode: res.statusCode,
+              ttfbMs: res.ttfbMs,
+              headers: res.headers,
+              html: res.body,
+              structured,
+            });
+
+            await this.prisma.sgCrawledPage.upsert({
+              where: { auditId_path: { auditId: audit.id, path: target.path } },
+              create: {
+                auditId: audit.id,
+                targetDomainId: audit.targetDomainId,
+                ...normalized,
+                structuredContent: structured as object,
+              },
+              update: {
+                ...normalized,
+                structuredContent: structured as object,
+                crawledAt: new Date(),
+              },
+            });
+
+            await this.harvestOutboundDomainsToFishpond(
+              structured.discoveredExternalDomains,
+              audit.targetDomain.domain,
+              audit.targetDomain.industryVertical
+            );
+
+            return {
+              path: target.path,
+              pageType: target.pageType,
+              httpStatus: normalized.httpStatus,
+              seoScore: normalized.seoScore,
+              uxScore: normalized.uxScore,
+            };
+          } catch {
+            return null;
+          }
+        })
+      );
+
+      for (const item of batchSettled) {
+        if (item) results.push(item);
+      }
+    }
+
+    // Recompute aggregate UX and SEO averages across all normalized pages
+    const allPages = await this.prisma.sgCrawledPage.findMany({
+      where: { auditId: audit.id },
+      select: { uxScore: true, seoScore: true },
+    });
+
+    if (allPages.length > 0) {
+      const avgUx = Math.round(allPages.reduce((s, p) => s + p.uxScore, 0) / allPages.length);
+      const avgSeo = Math.round(allPages.reduce((s, p) => s + p.seoScore, 0) / allPages.length);
+      await this.prisma.sgSecurityAudit.update({
+        where: { id: audit.id },
+        data: { uxScore: avgUx, seoScore: avgSeo },
+      });
+    }
+
+    return {
+      auditId: audit.id,
+      domain: audit.targetDomain.domain,
+      pagesScannedCount: results.length,
+      totalNormalizedPages: allPages.length,
+      pages: results,
+    };
+  }
+
+  private computeNormalizedPageAudit(params: {
+    url: string;
+    path: string;
+    pageType: string;
+    statusCode: number;
+    ttfbMs: number;
+    headers: Record<string, string>;
+    html: string;
+    structured: ReturnType<typeof extractStructuredSiteContent>;
+  }) {
+    const $ = cheerio.load(params.html || '<html></html>');
+    const hasViewport = $('meta[name="viewport"]').length > 0;
+    const h1Text = $('h1').first().text().replace(/\s+/g, ' ').trim();
+    const wordCount = $('body').text().trim().split(/\s+/).filter(Boolean).length;
+    const imgTotal = $('img').length;
+    const imgMissingAlt = $('img').filter((_, el) => !$(el).attr('alt')?.trim()).length;
+    const mixedContentCount = (params.html.match(/(?:src|href)=["']http:\/\/[^"']+["']/gi) ?? []).length;
+    const formCount = $('form').length;
+
+    const secHeaderKeys = [
+      'strict-transport-security',
+      'content-security-policy',
+      'x-frame-options',
+      'x-content-type-options',
+    ];
+    const presentHeaders = secHeaderKeys.filter((k) => Boolean(params.headers[k])).length;
+    const securityHeadersScore = Math.round((presentHeaders / secHeaderKeys.length) * 100);
+
+    const issues: string[] = [];
+    let uxScore = 95;
+    if (!hasViewport) {
+      uxScore -= 25;
+      issues.push('Thiếu thẻ meta viewport (lỗi hiển thị Mobile)');
+    }
+    if (params.ttfbMs > 1200) {
+      uxScore -= 18;
+      issues.push(`TTFB chậm (${params.ttfbMs}ms)`);
+    }
+    if (mixedContentCount > 0) {
+      uxScore -= 10;
+      issues.push(`${mixedContentCount} tài nguyên http:// không mã hóa`);
+    }
+    if (params.statusCode >= 400 || params.statusCode === 0) {
+      uxScore -= 35;
+      issues.push(`HTTP Status bất thường (${params.statusCode})`);
+    }
+    uxScore = Math.max(15, Math.min(100, uxScore));
+
+    let seoScore = 95;
+    if (!params.structured.pageTitle) {
+      seoScore -= 20;
+      issues.push('Thiếu thẻ <title>');
+    }
+    if (!$('meta[name="description"]').attr('content')?.trim()) {
+      seoScore -= 15;
+      issues.push('Thiếu meta description');
+    }
+    if (!$('link[rel="canonical"]').attr('href')?.trim()) {
+      seoScore -= 10;
+      issues.push('Thiếu link rel="canonical"');
+    }
+    if (!h1Text) {
+      seoScore -= 12;
+      issues.push('Thiếu thẻ <h1>');
+    }
+    if (imgMissingAlt > 0) {
+      seoScore -= Math.min(15, imgMissingAlt * 3);
+      issues.push(`${imgMissingAlt}/${imgTotal} ảnh thiếu thuộc tính alt`);
+    }
+    seoScore = Math.max(20, Math.min(100, seoScore));
+
+    return {
+      url: params.url.slice(0, 1024),
+      path: params.path.slice(0, 512),
+      pageType: params.pageType,
+      httpStatus: params.statusCode,
+      ttfbMs: params.ttfbMs,
+      title: params.structured.pageTitle.slice(0, 512),
+      metaDescription: params.structured.metaDescription,
+      canonicalUrl: params.structured.canonicalUrl.slice(0, 512),
+      h1Text: h1Text.slice(0, 500) || null,
+      hasViewport,
+      wordCount,
+      imgTotal,
+      imgMissingAlt,
+      mixedContentCount,
+      formCount,
+      securityHeadersScore,
+      uxScore,
+      seoScore,
+      issues,
+    };
+  }
+
+  private async harvestOutboundDomainsToFishpond(
+    externalDomains: string[],
+    sourceDomain: string,
+    vertical: SgIndustryVertical
+  ) {
+    if (externalDomains.length === 0) return;
+    for (const extDomain of externalDomains.slice(0, 6)) {
+      try {
+        await this.prisma.sgProspectFishpond.upsert({
+          where: { domain: extDomain },
+          create: {
+            domain: extDomain,
+            industryVertical: vertical,
+            discoverySource: 'OUTBOUND_LINK',
+            discoveredFromDomain: sourceDomain,
+            detectedSignals: {
+              reason: `Phát hiện liên kết trực tiếp từ ${sourceDomain} trong quá trình quét thụ động`,
+            },
+            opportunityScore: 68,
+            status: 'SUGGESTED',
+          },
+          update: {},
+        });
+      } catch {
+        // Ignore duplicate/constraint noise in concurrent discovery
+      }
+    }
   }
 
   private async inspectTlsCertificate(hostname: string): Promise<TlsInspectionResult> {

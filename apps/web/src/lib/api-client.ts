@@ -11,6 +11,60 @@ export interface SecurityFindingDto {
   remediationSummary: string;
 }
 
+export interface CrawledPageDto {
+  id: string;
+  url: string;
+  path: string;
+  pageType: string;
+  httpStatus: number;
+  ttfbMs: number;
+  title: string | null;
+  metaDescription: string | null;
+  canonicalUrl: string | null;
+  h1Text: string | null;
+  hasViewport: boolean;
+  wordCount: number;
+  imgTotal: number;
+  imgMissingAlt: number;
+  mixedContentCount: number;
+  securityHeadersScore: number;
+  uxScore: number;
+  seoScore: number;
+  issues: string[];
+}
+
+export interface StructuredSiteContentDto {
+  domain: string;
+  originUrl: string;
+  brandName: string;
+  logoUrl: string | null;
+  pageTitle: string;
+  metaDescription: string;
+  canonicalUrl: string;
+  hero: {
+    headline: string;
+    subheadline: string;
+    heroImageUrl: string | null;
+    ctaText: string;
+    ctaHref: string;
+  };
+  navItems: Array<{ label: string; href: string }>;
+  cards: Array<{
+    title: string;
+    description: string;
+    imageUrl: string | null;
+    priceText: string | null;
+    href: string;
+    tag: string;
+  }>;
+  highlights: string[];
+  contacts: {
+    phones: string[];
+    emails: string[];
+    addresses: string[];
+  };
+}
+
 export interface DigitalHealthReportDto {
   auditId: string;
   publicSlug: string;
@@ -36,6 +90,7 @@ export interface DigitalHealthReportDto {
     aiRedesignRationale: string;
     estimatedConversionLift: string;
   } | null;
+  crawledPages?: CrawledPageDto[];
   hasActiveSandbox: boolean;
   jsonLd: Record<string, unknown>;
   createdAt: string;
@@ -46,15 +101,57 @@ export interface PreviewSandboxDto {
   previewSlug: string;
   chatSessionId: string | null;
   domain: string;
+  originUrl?: string;
+  industryVertical?: string;
   templateKey: string;
   disableMutations: boolean;
   expiresAt: string;
   securityScore: number;
   uxScore: number;
   seoScore: number;
+  techStack?: Record<string, string>;
+  findings?: SecurityFindingDto[];
   beforeScreenshotUrl: string | null;
   transformedHtml: string;
+  structuredContent?: StructuredSiteContentDto;
+  activePath?: string;
+  availablePages?: Array<{
+    path: string;
+    pageType: string;
+    title: string | null;
+    httpStatus: number;
+    uxScore: number;
+    seoScore: number;
+  }>;
   findingsCount: number;
+}
+
+export interface FishpondItemDto {
+  id: string;
+  domain: string;
+  industryVertical: 'HEALTHCARE' | 'EDUCATION' | 'RETAIL' | 'CORPORATE' | 'PORTAL';
+  discoverySource: string;
+  discoveredFromDomain: string | null;
+  detectedSignals: {
+    reason?: string;
+    titleHint?: string;
+    serverHint?: string;
+    reachable?: boolean;
+    missingSecurityHeaders?: number;
+  };
+  opportunityScore: number;
+  status: string;
+  auditSlug: string | null;
+  updatedAt: string;
+}
+
+export interface FishpondListDto {
+  summary: {
+    total: number;
+    suggested: number;
+    scannedDeep: number;
+  };
+  items: FishpondItemDto[];
 }
 
 export interface ScanDiagnosisDto {

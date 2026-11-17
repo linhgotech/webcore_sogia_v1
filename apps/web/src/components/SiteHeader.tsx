@@ -7,6 +7,7 @@ import { ShieldCheck } from 'lucide-react';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Quét Miễn phí' },
+  { href: '/ao-ca', label: 'Kho Ao Cá' },
   { href: '/bao-cao', label: 'Kho Báo cáo' },
   { href: '/giai-phap', label: 'Giải pháp 3 Tầng' },
   { href: '/bang-gia', label: 'Bảng giá SaaS' },

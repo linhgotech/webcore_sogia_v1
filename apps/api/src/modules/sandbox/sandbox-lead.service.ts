@@ -2,7 +2,10 @@ import crypto from 'node:crypto';
 import * as cheerio from 'cheerio';
 import type { PrismaClient, SgLeadTier } from '@prisma/client';
 import type { CacheClient } from '../../common/redis-client';
+import { assertSafePublicOrigin } from '../../common/ssrf-guard';
 import type { CreateSandboxInput, SandboxEventInput } from '../../common/validation';
+import { extractStructuredSiteContent } from '../proxy/dom-extractor';
+import { renderLuxuryIndustryHtml } from '../proxy/industry-templates';
 
 export interface ScoringSignals {
   securitySeverityScore: number;
@@ -98,7 +101,11 @@ export class SandboxLeadService {
     };
   }
 
-  async getValidatedSandbox(previewSlug: string, rawToken: string) {
+  async getValidatedSandbox(
+    previewSlug: string,
+    rawToken: string,
+    opts?: { path?: string; templateKey?: string }
+  ) {
     const tokenHash = this.sha256(rawToken);
     const sandbox = await this.prisma.sgPreviewSandbox.findUnique({
       where: { previewSlug },
@@ -109,7 +116,14 @@ export class SandboxLeadService {
           take: 1,
         },
         audit: {
-          include: { findings: true, uiAuditReport: true, snapshot: true },
+          include: {
+            findings: true,
+            uiAuditReport: true,
+            snapshot: true,
+            crawledPages: {
+              orderBy: { crawledAt: 'asc' },
+            },
+          },
         },
       },
     });
@@ -122,24 +136,67 @@ export class SandboxLeadService {
       return { authorized: false as const, reason: 'SANDBOX_EXPIRED' };
     }
 
-    let rawTransformed = await this.redis.get(sandbox.transformedHtmlCacheKey);
-    if (!rawTransformed && this.regeneratePreviewHtml) {
+    const activeTemplateKey = opts?.templateKey || sandbox.templateKey;
+    const requestedPath = opts?.path || '/';
+    const matchedPage =
+      sandbox.audit.crawledPages.find((p) => p.path === requestedPath) ??
+      sandbox.audit.crawledPages.find((p) => p.path === '/') ??
+      sandbox.audit.crawledPages[0];
+
+    let structuredContent = matchedPage?.structuredContent as Record<string, unknown> | undefined;
+    if (!structuredContent || Object.keys(structuredContent).length === 0) {
       try {
-        rawTransformed = await this.regeneratePreviewHtml(
-          sandbox.targetDomain.canonicalOriginUrl,
+        await assertSafePublicOrigin(sandbox.targetDomain.canonicalOriginUrl);
+        const res = await fetch(sandbox.targetDomain.canonicalOriginUrl, {
+          headers: { 'user-agent': 'SG-Shield-Preview-Engine/1.0' },
+          signal: AbortSignal.timeout(5000),
+        });
+        const html = (await res.text()).slice(0, 512_000);
+        structuredContent = extractStructuredSiteContent(
+          html,
           sandbox.targetDomain.domain,
-          sandbox.templateKey
-        );
-        await this.redis.set(sandbox.transformedHtmlCacheKey, rawTransformed, 'EX', 24 * 3600);
+          sandbox.targetDomain.canonicalOriginUrl
+        ) as unknown as Record<string, unknown>;
       } catch {
-        rawTransformed = null;
+        structuredContent = {
+          domain: sandbox.targetDomain.domain,
+          originUrl: sandbox.targetDomain.canonicalOriginUrl,
+          brandName: sandbox.targetDomain.domain,
+          logoUrl: null,
+          pageTitle: sandbox.targetDomain.domain,
+          metaDescription: sandbox.audit.executiveSummary,
+          canonicalUrl: sandbox.targetDomain.canonicalOriginUrl,
+          hero: {
+            headline: sandbox.targetDomain.domain,
+            subheadline: sandbox.audit.executiveSummary,
+            heroImageUrl: null,
+            ctaText: 'Liên hệ ngay',
+            ctaHref: sandbox.targetDomain.canonicalOriginUrl,
+          },
+          navItems: [],
+          cards: [],
+          highlights: [],
+          contacts: { phones: [], emails: [], addresses: [] },
+          discoveredInternalLinks: [],
+          discoveredExternalDomains: [],
+        };
       }
     }
 
-    const neutralizedHtml = this.neutralizeInteractiveForms(
-      rawTransformed ??
-        `<main style="font-family:Inter,sans-serif;padding:32px;max-width:960px;margin:0 auto"><h1>${sandbox.targetDomain.domain} — Bản xem trước SG-Shield</h1><p>${sandbox.audit.executiveSummary}</p></main>`
-    );
+    let rawTransformed =
+      opts?.templateKey || opts?.path
+        ? null
+        : await this.redis.get(sandbox.transformedHtmlCacheKey);
+
+    if (!rawTransformed) {
+      rawTransformed = renderLuxuryIndustryHtml(structuredContent as never, {
+        templateKey: activeTemplateKey,
+        injectJsonLd: true,
+        antiPhishingBadge: true,
+      });
+    }
+
+    const neutralizedHtml = this.neutralizeInteractiveForms(rawTransformed);
 
     return {
       authorized: true as const,
@@ -148,15 +205,29 @@ export class SandboxLeadService {
         previewSlug: sandbox.previewSlug,
         chatSessionId: sandbox.chatSessions[0]?.id ?? null,
         domain: sandbox.targetDomain.domain,
-        templateKey: sandbox.templateKey,
+        originUrl: sandbox.targetDomain.canonicalOriginUrl,
+        industryVertical: sandbox.targetDomain.industryVertical,
+        templateKey: activeTemplateKey,
         themeTokens: sandbox.themeTokens,
         disableMutations: sandbox.disableMutations,
         expiresAt: sandbox.expiresAt.toISOString(),
         securityScore: sandbox.audit.securityScore,
         uxScore: sandbox.audit.uxScore,
         seoScore: sandbox.audit.seoScore,
+        techStack: sandbox.audit.snapshot.techStack,
+        findings: sandbox.audit.findings,
         beforeScreenshotUrl: sandbox.audit.snapshot.screenshotBeforeUrl,
         transformedHtml: neutralizedHtml,
+        structuredContent,
+        activePath: matchedPage?.path ?? '/',
+        availablePages: sandbox.audit.crawledPages.map((p) => ({
+          path: p.path,
+          pageType: p.pageType,
+          title: p.title,
+          httpStatus: p.httpStatus,
+          uxScore: p.uxScore,
+          seoScore: p.seoScore,
+        })),
         findingsCount: sandbox.audit.findings.length,
       },
     };

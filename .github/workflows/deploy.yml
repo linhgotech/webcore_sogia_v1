@@ -18,6 +18,9 @@ jobs:
 
       - name: Validate API (Prisma + TypeScript + Unit Tests)
         working-directory: apps/api
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+          DIRECT_URL: postgresql://ci:ci@localhost:5432/ci
         run: |
           npm install
           npx prisma validate

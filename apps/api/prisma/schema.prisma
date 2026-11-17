@@ -233,6 +233,7 @@ model SgTargetDomain {
   wafLogs            SgWafLog[]
   leads              SgLead[]
   subscriptions      SgSubscription[]
+  crawledPages       SgCrawledPage[]
 
   @@index([status, industryVertical])
   @@index([organizationId])
@@ -280,6 +281,7 @@ model SgSecurityAudit {
   uiAuditReport    SgUiAuditReport?
   previewSandboxes SgPreviewSandbox[]
   leads            SgLead[]
+  crawledPages     SgCrawledPage[]
 
   @@index([targetDomainId, createdAt(sort: Desc)])
   @@index([overallRiskLevel, isPublicReport])
@@ -544,4 +546,56 @@ model SgSubscription {
 
   @@index([organizationId, status])
   @@map("sg_subscriptions")
+}
+
+model SgCrawledPage {
+  id                   String          @id @default(uuid()) @db.Uuid
+  auditId              String          @map("audit_id") @db.Uuid
+  targetDomainId       String          @map("target_domain_id") @db.Uuid
+  url                  String          @db.VarChar(1024)
+  path                 String          @db.VarChar(512)
+  pageType             String          @default("OTHER") @map("page_type") @db.VarChar(32)
+  httpStatus           Int             @map("http_status")
+  ttfbMs               Int             @map("ttfb_ms")
+  title                String?         @db.VarChar(512)
+  metaDescription      String?         @map("meta_description") @db.Text
+  canonicalUrl         String?         @map("canonical_url") @db.VarChar(512)
+  h1Text               String?         @map("h1_text") @db.Text
+  hasViewport          Boolean         @default(false) @map("has_viewport")
+  wordCount            Int             @default(0) @map("word_count")
+  imgTotal             Int             @default(0) @map("img_total")
+  imgMissingAlt        Int             @default(0) @map("img_missing_alt")
+  mixedContentCount    Int             @default(0) @map("mixed_content_count")
+  formCount            Int             @default(0) @map("form_count")
+  securityHeadersScore Int             @default(0) @map("security_headers_score")
+  uxScore              Int             @default(0) @map("ux_score")
+  seoScore             Int             @default(0) @map("seo_score")
+  issues               Json            @default("[]")
+  structuredContent    Json            @default("{}") @map("structured_content")
+  crawledAt            DateTime        @default(now()) @map("crawled_at")
+
+  audit                SgSecurityAudit @relation(fields: [auditId], references: [id], onDelete: Cascade)
+  targetDomain         SgTargetDomain  @relation(fields: [targetDomainId], references: [id], onDelete: Cascade)
+
+  @@unique([auditId, path])
+  @@index([targetDomainId, crawledAt(sort: Desc)])
+  @@map("sg_crawled_pages")
+}
+
+model SgProspectFishpond {
+  id                   String             @id @default(uuid()) @db.Uuid
+  domain               String             @unique @db.VarChar(253)
+  industryVertical     SgIndustryVertical @default(CORPORATE) @map("industry_vertical")
+  discoverySource      String             @default("AI_SUGGESTED") @map("discovery_source") @db.VarChar(32)
+  discoveredFromDomain String?            @map("discovered_from_domain") @db.VarChar(253)
+  detectedSignals      Json               @default("{}") @map("detected_signals")
+  opportunityScore     Int                @default(50) @map("opportunity_score")
+  status               String             @default("SUGGESTED") @db.VarChar(32)
+  auditSlug            String?            @map("audit_slug") @db.VarChar(180)
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+
+  @@index([status, opportunityScore(sort: Desc)])
+  @@index([industryVertical])
+  @@map("sg_prospect_fishpond")
 }

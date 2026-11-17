@@ -5,6 +5,7 @@ import apiClient, {
   type ApiErrorNormalized,
   type DashboardOverviewDto,
   type DigitalHealthReportDto,
+  type FishpondListDto,
   type PreviewSandboxDto,
   type ReportSummaryItemDto,
   type ScanDiagnosisDto,
@@ -90,18 +91,95 @@ export function useCreatePreviewSandbox() {
   });
 }
 
-export function usePreviewSandbox(previewSlug: string, token: string) {
+export function usePreviewSandbox(
+  previewSlug: string,
+  token: string,
+  path = '/',
+  template?: string
+) {
   return useQuery<PreviewSandboxDto, ApiErrorNormalized>({
-    queryKey: ['sg-sandbox', previewSlug, token],
+    queryKey: ['sg-sandbox', previewSlug, token, path, template ?? 'default'],
     queryFn: async () => {
       const { data } = await apiClient.get<PreviewSandboxDto>(
         `/sandboxes/${previewSlug}`,
-        { params: { token } }
+        { params: { token, path, template } }
       );
       return data;
     },
     enabled: Boolean(previewSlug && token),
     retry: false,
+  });
+}
+
+export function useDeepScanAudit() {
+  return useMutation<
+    { auditId: string; domain: string; pagesScannedCount: number; totalNormalizedPages: number },
+    ApiErrorNormalized,
+    { auditId: string; maxPages?: number }
+  >({
+    mutationFn: async ({ auditId, maxPages = 8 }) => {
+      const { data } = await apiClient.post(`/audits/${auditId}/deep-scan`, { maxPages });
+      return data;
+    },
+  });
+}
+
+export function useFishpondList(status = 'ALL') {
+  return useQuery<FishpondListDto, ApiErrorNormalized>({
+    queryKey: ['sg-fishpond', status],
+    queryFn: async () => {
+      const { data } = await apiClient.get<FishpondListDto>('/fishpond', {
+        params: { status },
+      });
+      return data;
+    },
+    staleTime: 15_000,
+  });
+}
+
+export function useSuggestFishpond() {
+  return useMutation<
+    { vertical: string; count: number },
+    ApiErrorNormalized,
+    { industryVertical: 'HEALTHCARE' | 'EDUCATION' | 'RETAIL' | 'CORPORATE' | 'PORTAL' }
+  >({
+    mutationFn: async (payload) => {
+      const { data } = await apiClient.post('/fishpond/suggest', payload);
+      return data;
+    },
+  });
+}
+
+export function useImportFishpond() {
+  return useMutation<
+    { importedCount: number },
+    ApiErrorNormalized,
+    { domains: string[]; industryVertical: 'HEALTHCARE' | 'EDUCATION' | 'RETAIL' | 'CORPORATE' | 'PORTAL' }
+  >({
+    mutationFn: async (payload) => {
+      const { data } = await apiClient.post('/fishpond/import', payload);
+      return data;
+    },
+  });
+}
+
+export function useDeepScanFromFishpond() {
+  return useMutation<
+    {
+      fishpondId: string;
+      domain: string;
+      reportUrl: string;
+      previewUrl: string;
+      pagesScannedCount: number;
+      totalNormalizedPages: number;
+    },
+    ApiErrorNormalized,
+    string
+  >({
+    mutationFn: async (fishpondId) => {
+      const { data } = await apiClient.post(`/fishpond/${fishpondId}/deep-scan`);
+      return data;
+    },
   });
 }
 

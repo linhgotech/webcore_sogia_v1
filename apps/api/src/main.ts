@@ -13,11 +13,13 @@ import {
 import { assertSafePublicOrigin, SsrfBlockedError } from './common/ssrf-guard';
 import { SlidingWindowRateLimiter } from './common/rate-limiter';
 import { createCacheClient } from './common/redis-client';
+import { ensureExtendedSgTables } from './common/db-bootstrap';
 import { EdgeProxyService } from './modules/proxy/edge-proxy.service';
 import { SandboxLeadService } from './modules/sandbox/sandbox-lead.service';
 import { SeoMetadataService } from './modules/seo/seo-metadata.service';
 import { KnowledgeRagService } from './modules/rag/knowledge-rag.service';
 import { PassiveEasmService } from './modules/easm/passive-easm.service';
+import { FishpondService } from './modules/fishpond/fishpond.service';
 
 const prisma = new PrismaClient();
 const redis = createCacheClient();
@@ -99,6 +101,7 @@ const passiveEasmService = new PassiveEasmService(
   sandboxLeadService,
   edgeCnameBaseDomain
 );
+const fishpondService = new FishpondService(prisma, passiveEasmService);
 
 app.get('/api/v1/health', async () => {
   await prisma.$queryRaw`SELECT 1`;
@@ -335,6 +338,70 @@ app.post('/api/v1/proxy/activate', async (request, reply) => {
   };
 });
 
+app.post<{ Params: { auditId: string } }>(
+  '/api/v1/audits/:auditId/deep-scan',
+  async (request, reply) => {
+    const schema = z.object({ maxPages: z.number().int().min(1).max(15).default(8) });
+    const parsed = schema.safeParse(request.body ?? {});
+    const maxPages = parsed.success ? parsed.data.maxPages : 8;
+    const result = await passiveEasmService.deepScanAuditPages(request.params.auditId, maxPages);
+    return reply.send(result);
+  }
+);
+
+app.get<{ Querystring: { status?: string; vertical?: string } }>(
+  '/api/v1/fishpond',
+  async (request) => {
+    const validVertical = ['HEALTHCARE', 'EDUCATION', 'RETAIL', 'CORPORATE', 'PORTAL'].includes(
+      request.query.vertical ?? ''
+    )
+      ? (request.query.vertical as 'HEALTHCARE' | 'EDUCATION' | 'RETAIL' | 'CORPORATE' | 'PORTAL')
+      : undefined;
+    return fishpondService.listFishpond({
+      status: request.query.status,
+      industryVertical: validVertical,
+    });
+  }
+);
+
+app.post('/api/v1/fishpond/suggest', async (request, reply) => {
+  const schema = z.object({
+    industryVertical: z.enum(['HEALTHCARE', 'EDUCATION', 'RETAIL', 'CORPORATE', 'PORTAL']),
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  const result = await fishpondService.suggestProspectsByVertical(parsed.data.industryVertical);
+  return reply.send(result);
+});
+
+app.post('/api/v1/fishpond/import', async (request, reply) => {
+  const schema = z.object({
+    domains: z.array(z.string()).min(1).max(25),
+    industryVertical: z
+      .enum(['HEALTHCARE', 'EDUCATION', 'RETAIL', 'CORPORATE', 'PORTAL'])
+      .default('CORPORATE'),
+  });
+  const parsed = schema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  const result = await fishpondService.importProspectDomains(
+    parsed.data.domains,
+    parsed.data.industryVertical
+  );
+  return reply.status(201).send(result);
+});
+
+app.post<{ Params: { id: string } }>(
+  '/api/v1/fishpond/:id/deep-scan',
+  async (request, reply) => {
+    const result = await fishpondService.triggerDeepScanFromFishpond(request.params.id);
+    return reply.send(result);
+  }
+);
+
 app.get<{ Params: { slug: string } }>('/api/v1/reports/:slug', async (request, reply) => {
   const audit = await prisma.sgSecurityAudit.findUnique({
     where: { publicSlug: request.params.slug },
@@ -343,6 +410,7 @@ app.get<{ Params: { slug: string } }>('/api/v1/reports/:slug', async (request, r
       snapshot: true,
       findings: { orderBy: { severity: 'asc' } },
       uiAuditReport: true,
+      crawledPages: { orderBy: { crawledAt: 'asc' } },
       previewSandboxes: {
         where: { status: 'ACTIVE' },
         orderBy: { createdAt: 'desc' },
@@ -377,6 +445,27 @@ app.get<{ Params: { slug: string } }>('/api/v1/reports/:slug', async (request, r
     techStack: audit.snapshot.techStack,
     findings: audit.findings,
     uiAuditReport: audit.uiAuditReport,
+    crawledPages: audit.crawledPages.map((p) => ({
+      id: p.id,
+      url: p.url,
+      path: p.path,
+      pageType: p.pageType,
+      httpStatus: p.httpStatus,
+      ttfbMs: p.ttfbMs,
+      title: p.title,
+      metaDescription: p.metaDescription,
+      canonicalUrl: p.canonicalUrl,
+      h1Text: p.h1Text,
+      hasViewport: p.hasViewport,
+      wordCount: p.wordCount,
+      imgTotal: p.imgTotal,
+      imgMissingAlt: p.imgMissingAlt,
+      mixedContentCount: p.mixedContentCount,
+      securityHeadersScore: p.securityHeadersScore,
+      uxScore: p.uxScore,
+      seoScore: p.seoScore,
+      issues: p.issues,
+    })),
     hasActiveSandbox: audit.previewSandboxes.length > 0,
     jsonLd,
     createdAt: audit.createdAt,
@@ -392,7 +481,10 @@ app.post('/api/v1/sandboxes', async (request, reply) => {
   return reply.status(201).send(result);
 });
 
-app.get<{ Params: { previewSlug: string }; Querystring: { token?: string } }>(
+app.get<{
+  Params: { previewSlug: string };
+  Querystring: { token?: string; path?: string; template?: string };
+}>(
   '/api/v1/sandboxes/:previewSlug',
   async (request, reply) => {
     reply.header('X-Robots-Tag', 'noindex, nofollow, noarchive');
@@ -403,7 +495,10 @@ app.get<{ Params: { previewSlug: string }; Querystring: { token?: string } }>(
       return reply.status(401).send({ error: 'MISSING_PREVIEW_TOKEN' });
     }
 
-    const result = await sandboxLeadService.getValidatedSandbox(request.params.previewSlug, token);
+    const result = await sandboxLeadService.getValidatedSandbox(request.params.previewSlug, token, {
+      path: request.query.path,
+      templateKey: request.query.template,
+    });
     if (!result.authorized) {
       return reply.status(result.reason === 'SANDBOX_EXPIRED' ? 410 : 403).send({
         error: result.reason,
@@ -481,7 +576,9 @@ app.all('/edge-proxy/*', async (request, reply) => {
 });
 
 const port = Number(process.env.PORT ?? 4000);
-app.listen({ port, host: '0.0.0.0' }).catch((err) => {
-  app.log.error(err);
-  process.exit(1);
-});
+ensureExtendedSgTables(prisma)
+  .then(() => app.listen({ port, host: '0.0.0.0' }))
+  .catch((err) => {
+    app.log.error(err);
+    process.exit(1);
+  });

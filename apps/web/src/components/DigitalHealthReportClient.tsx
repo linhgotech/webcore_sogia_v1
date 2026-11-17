@@ -5,8 +5,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   Eye,
+  FileSearch,
   Globe,
   Loader2,
+  Radar,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -14,6 +16,7 @@ import {
 import type { DigitalHealthReportDto } from '../lib/api-client';
 import {
   useCreatePreviewSandbox,
+  useDeepScanAudit,
   useDigitalHealthReport,
   useInitiateDomainScan,
 } from '../hooks/useReportAndSandbox';
@@ -27,9 +30,13 @@ const DOMAIN_VALIDATION_REGEX =
   /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i;
 
 export default function DigitalHealthReportClient({ slug, initialData }: Props) {
-  const { data: report, isLoading, isError, error } = useDigitalHealthReport(slug, initialData);
+  const { data: report, isLoading, isError, error, refetch } = useDigitalHealthReport(
+    slug,
+    initialData
+  );
   const scanMutation = useInitiateDomainScan();
   const sandboxMutation = useCreatePreviewSandbox();
+  const deepScanMutation = useDeepScanAudit();
 
   const [domainInput, setDomainInput] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -277,6 +284,108 @@ export default function DigitalHealthReportClient({ slug, initialData }: Props) 
             </table>
           </div>
         )}
+      </section>
+
+      {/* Page-by-Page Deep Crawl Normalization Matrix (sg_crawled_pages) */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="flex items-center gap-2 text-lg font-bold text-[#0A1628]">
+              <FileSearch className="h-5 w-5 text-[#10B981]" aria-hidden="true" />
+              Chuẩn hóa Hiện trạng Từng Trang ({report.crawledPages?.length ?? 0} trang đã quét)
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Quét sâu từng URL nội bộ để bóc tách Title, H1, Canonical, Viewport di động, tốc độ TTFB và lỗi thực tế trên từng page.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={deepScanMutation.isPending}
+            onClick={() =>
+              deepScanMutation.mutate(
+                { auditId: report.auditId, maxPages: 8 },
+                { onSuccess: () => void refetch() }
+              )
+            }
+            className="inline-flex items-center gap-2 rounded-xl bg-[#0A1628] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#1E3A5F] disabled:opacity-60"
+          >
+            {deepScanMutation.isPending ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin text-[#10B981]" />
+                Đang quét sâu nhiều trang...
+              </>
+            ) : (
+              <>
+                <Radar className="h-4 w-4 text-[#10B981]" />
+                Quét Sâu Thêm Trang Con
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs sm:text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                <th className="py-3 pr-4">Đường dẫn (Path)</th>
+                <th className="py-3 pr-4">Loại / HTTP</th>
+                <th className="py-3 pr-4">TTFB &amp; Mobile</th>
+                <th className="py-3 pr-4">UX / SEO</th>
+                <th className="py-3">Lỗi phát hiện trên trang</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(report.crawledPages ?? []).map((p) => (
+                <tr key={p.id} className="align-top">
+                  <td className="py-3 pr-4">
+                    <div className="font-mono text-xs font-bold text-[#0A1628]">{p.path}</div>
+                    <div className="mt-0.5 line-clamp-1 text-xs text-slate-500">
+                      {p.title || '(Chưa có thẻ Title)'}
+                    </div>
+                  </td>
+                  <td className="py-3 pr-4">
+                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                      {p.pageType}
+                    </span>
+                    <div className="mt-1 text-xs text-slate-500">HTTP {p.httpStatus}</div>
+                  </td>
+                  <td className="py-3 pr-4">
+                    <div className="font-semibold">{p.ttfbMs} ms</div>
+                    <div className={`text-xs ${p.hasViewport ? 'text-emerald-700' : 'text-red-600'}`}>
+                      {p.hasViewport ? 'Viewport OK' : 'Thiếu Viewport'}
+                    </div>
+                  </td>
+                  <td className="py-3 pr-4">
+                    <div className="text-xs font-bold">
+                      UX: {p.uxScore} • SEO: {p.seoScore}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {p.imgTotal} ảnh ({p.imgMissingAlt} thiếu alt)
+                    </div>
+                  </td>
+                  <td className="py-3">
+                    {Array.isArray(p.issues) && p.issues.length > 0 ? (
+                      <ul className="list-disc space-y-0.5 pl-4 text-xs text-amber-800">
+                        {p.issues.slice(0, 3).map((iss, idx) => (
+                          <li key={idx}>{iss}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="text-xs font-semibold text-emerald-700">Chuẩn hóa tốt</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {(!report.crawledPages || report.crawledPages.length === 0) && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-xs text-slate-500">
+                    Bấm nút &ldquo;Quét Sâu Thêm Trang Con&rdquo; để bóc tách và chuẩn hóa hiện trạng từng URL của website này.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       {/* Quick Scan Another Domain (with State 3 Validation Error & State 4 Success) */}
