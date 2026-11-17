@@ -4,15 +4,16 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
 FROM base AS deps
-COPY apps/web/package.json ./
+COPY apps/web/package.json apps/web/package-lock.json ./
 RUN npm ci --omit=dev
 
 FROM base AS builder
-COPY apps/web/package.json ./
+COPY apps/web/package.json apps/web/package-lock.json ./
 RUN npm ci
 COPY apps/web/ ./
-ARG NEXT_PUBLIC_API_BASE_URL=https://api.sg-shield.vn/api/v1
+ARG NEXT_PUBLIC_API_BASE_URL=https://api.sogia.lamthutuc.vn/api/v1
 ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL
+ENV DOCKER_BUILD=1
 RUN npm run build
 
 FROM node:22-alpine AS runner

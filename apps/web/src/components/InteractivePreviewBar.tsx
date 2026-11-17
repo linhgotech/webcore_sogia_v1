@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Image from 'next/image';
 import {
   ArrowLeftRight,
   CheckCircle2,
@@ -155,10 +156,13 @@ export default function InteractivePreviewBar({
           ) : (
             <div className="flex h-[78vh] flex-col items-center justify-center bg-slate-100 p-6 text-center">
               {sandbox.beforeScreenshotUrl ? (
-                <img
+                <Image
                   src={sandbox.beforeScreenshotUrl}
                   alt={`Giao diện hiện tại của ${sandbox.domain}`}
-                  className="max-h-full rounded-lg border border-slate-300 object-contain"
+                  width={1280}
+                  height={800}
+                  unoptimized
+                  className="max-h-full w-auto rounded-lg border border-slate-300 object-contain"
                 />
               ) : (
                 <div className="max-w-md space-y-2 text-slate-600">

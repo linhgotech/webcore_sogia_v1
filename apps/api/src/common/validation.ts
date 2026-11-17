@@ -33,7 +33,7 @@ export const CreateSandboxSchema = z.object({
       accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#10B981'),
       brandName: z.string().min(1).max(120).optional(),
     })
-    .default({}),
+    .default({ primaryColor: '#0A1628', accentColor: '#10B981' }),
 });
 
 export const SandboxEventSchema = z.object({

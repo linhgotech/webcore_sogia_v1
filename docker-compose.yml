@@ -6,7 +6,7 @@ services:
     environment:
       POSTGRES_DB: sg_shield
       POSTGRES_USER: sg_admin
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeMeInProd_SG2026!}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - sg_pg_data:/var/lib/postgresql/data
       - ./apps/api/prisma/migrations/20261117000001_init_sg_schema/migration.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
@@ -39,10 +39,10 @@ services:
     restart: unless-stopped
     environment:
       PORT: 4000
-      DATABASE_URL: postgresql://sg_admin:${POSTGRES_PASSWORD:-ChangeMeInProd_SG2026!}@postgres:5432/sg_shield
+      DATABASE_URL: postgresql://sg_admin:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/sg_shield
       REDIS_URL: redis://redis:6379
-      IP_HASH_SALT: ${IP_HASH_SALT:-prod-hmac-salt-rotate-monthly}
-      PUBLIC_BASE_URL: https://sg-shield.vn
+      IP_HASH_SALT: ${IP_HASH_SALT:?Set IP_HASH_SALT in .env}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://sogia.lamthutuc.vn}
       SENTRY_DSN: ${SENTRY_DSN:-}
     depends_on:
       postgres:
@@ -59,12 +59,12 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
       args:
-        NEXT_PUBLIC_API_BASE_URL: https://sg-shield.vn/api/v1
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-https://api.sogia.lamthutuc.vn/api/v1}
     container_name: sg_frontend
     restart: unless-stopped
     environment:
       API_INTERNAL_URL: http://api-proxy:4000/api/v1
-      PUBLIC_BASE_URL: https://sg-shield.vn
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://sogia.lamthutuc.vn}
     depends_on:
       - api-proxy
     expose:
@@ -105,7 +105,7 @@ services:
     container_name: sg_grafana
     restart: unless-stopped
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-SgGrafana2026!}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Set GRAFANA_PASSWORD in .env}
     ports:
       - "3001:3000"
     volumes:

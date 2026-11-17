@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { PrismaClient } from '@prisma/client';
-import client from 'prom-client';
+import client from '@prometheus-io/client';
 import {
   ChatMessageSchema,
   CreateSandboxSchema,
@@ -59,7 +60,7 @@ const proxyLatencyHistogram = new client.Histogram({
   registers: [register],
 });
 
-const ipSalt = process.env.IP_HASH_SALT ?? 'sg-shield-dev-salt-change-in-prod';
+const ipSalt = process.env.IP_HASH_SALT ?? crypto.randomBytes(16).toString('hex');
 const publicBaseUrl = process.env.PUBLIC_BASE_URL ?? 'https://sogia.lamthutuc.vn';
 const edgeCnameBaseDomain = process.env.EDGE_CNAME_BASE_DOMAIN ?? 'edge.sogia.lamthutuc.vn';
 const metricsBearerToken = process.env.METRICS_BEARER_TOKEN;

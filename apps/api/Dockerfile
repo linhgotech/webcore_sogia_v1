@@ -4,7 +4,7 @@ WORKDIR /app
 RUN apk add --no-cache openssl
 
 FROM base AS deps
-COPY apps/api/package.json ./
+COPY apps/api/package.json apps/api/package-lock.json ./
 COPY apps/api/prisma ./prisma
 RUN npm ci
 
