@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import * as cheerio from 'cheerio';
 import type { PrismaClient, SgLeadTier } from '@prisma/client';
-import type Redis from 'ioredis';
+import type { CacheClient } from '../../common/redis-client';
 import type { CreateSandboxInput, SandboxEventInput } from '../../common/validation';
 
 export interface ScoringSignals {
@@ -17,7 +17,7 @@ export interface ScoringSignals {
 export class SandboxLeadService {
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly redis: Redis
+    private readonly redis: CacheClient
   ) {}
 
   async createPreviewSandbox(input: CreateSandboxInput) {

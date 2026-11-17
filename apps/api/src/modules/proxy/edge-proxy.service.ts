@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import sanitizeHtml from 'sanitize-html';
 import type { PrismaClient } from '@prisma/client';
-import type Redis from 'ioredis';
+import type { CacheClient } from '../../common/redis-client';
 import { assertSafePublicOrigin, SsrfBlockedError } from '../../common/ssrf-guard';
 import { hashClientIp, SlidingWindowRateLimiter } from '../../common/rate-limiter';
 import { ExtractionSelectorsSchema } from '../../common/validation';
@@ -60,7 +60,7 @@ export class EdgeProxyService {
 
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly redis: Redis,
+    private readonly redis: CacheClient,
     private readonly ipHashSalt: string
   ) {
     this.rateLimiter = new SlidingWindowRateLimiter(redis);

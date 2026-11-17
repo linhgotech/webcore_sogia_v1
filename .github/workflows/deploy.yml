@@ -19,7 +19,7 @@ jobs:
       - name: Validate API (Prisma + TypeScript)
         working-directory: apps/api
         run: |
-          npm ci
+          npm install
           npx prisma validate
           npx prisma generate
           npm run build
@@ -31,7 +31,7 @@ jobs:
           PUBLIC_BASE_URL: https://sogia.lamthutuc.vn
           ALLOW_SEARCH_INDEX: "false"
         run: |
-          npm ci
+          npm install
           npm run typecheck
           npm run lint
           npm run build
@@ -62,7 +62,7 @@ jobs:
           DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
           DIRECT_URL: ${{ secrets.SUPABASE_DIRECT_URL }}
         run: |
-          npm ci
+          npm install
           npx prisma migrate deploy
 
       - name: Trigger Render Web Service Deploy Hook

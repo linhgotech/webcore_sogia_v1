@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type Redis from 'ioredis';
+import type { CacheClient } from './redis-client';
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -8,7 +8,7 @@ export interface RateLimitResult {
 }
 
 export class SlidingWindowRateLimiter {
-  constructor(private readonly redis: Redis) {}
+  constructor(private readonly redis: CacheClient) {}
 
   async consume(
     scopeKey: string,

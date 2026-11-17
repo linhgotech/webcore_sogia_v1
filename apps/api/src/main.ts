@@ -1,7 +1,6 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { PrismaClient } from '@prisma/client';
-import Redis from 'ioredis';
 import client from 'prom-client';
 import {
   ChatMessageSchema,
@@ -11,18 +10,14 @@ import {
 } from './common/validation';
 import { assertSafePublicOrigin, SsrfBlockedError } from './common/ssrf-guard';
 import { SlidingWindowRateLimiter } from './common/rate-limiter';
+import { createCacheClient } from './common/redis-client';
 import { EdgeProxyService } from './modules/proxy/edge-proxy.service';
 import { SandboxLeadService } from './modules/sandbox/sandbox-lead.service';
 import { SeoMetadataService } from './modules/seo/seo-metadata.service';
 import { KnowledgeRagService } from './modules/rag/knowledge-rag.service';
 
 const prisma = new PrismaClient();
-const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
-const redis = new Redis(redisUrl, {
-  tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: true } : undefined,
-  maxRetriesPerRequest: 3,
-  enableReadyCheck: false,
-});
+const redis = createCacheClient();
 
 // trustProxy: true is mandatory behind Render.com Load Balancer so request.ip reflects the real client IP
 const app = Fastify({ logger: true, trustProxy: true });
@@ -78,7 +73,12 @@ const knowledgeRagService = new KnowledgeRagService(prisma, sandboxLeadService);
 app.get('/api/v1/health', async () => {
   await prisma.$queryRaw`SELECT 1`;
   await redis.ping();
-  return { status: 'ok', service: 'sg-shield-api-proxy', timestamp: new Date().toISOString() };
+  return {
+    status: 'ok',
+    service: 'sg-shield-api-proxy',
+    cache: redis.mode,
+    timestamp: new Date().toISOString(),
+  };
 });
 
 app.get('/metrics', async (request, reply) => {

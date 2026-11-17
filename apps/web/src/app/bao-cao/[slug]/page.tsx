@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import type { DigitalHealthReportDto } from '../../../lib/api-client';
 
 const DigitalHealthReportClient = dynamic(
@@ -95,15 +96,15 @@ export default async function DigitalHealthReportPage({
       >
         <ol className="mx-auto flex max-w-6xl items-center gap-2">
           <li>
-            <a href="/" className="hover:text-[#0A1628]">
+            <Link href="/" className="hover:text-[#0A1628]">
               Trang chủ
-            </a>
+            </Link>
           </li>
           <li aria-hidden="true">/</li>
           <li>
-            <a href="/bao-cao" className="hover:text-[#0A1628]">
+            <Link href="/bao-cao" className="hover:text-[#0A1628]">
               Báo cáo Sức khỏe Số
-            </a>
+            </Link>
           </li>
           <li aria-hidden="true">/</li>
           <li className="font-medium text-[#0A1628]">
