@@ -3,3 +3,102 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer utilities {
+  .sg-neu-page {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: linear-gradient(155deg, #F1F5FA 0%, #E7EDF5 52%, #E1E8F2 100%);
+    color: var(--sg-ink);
+  }
+
+  .sg-neu-header {
+    background: rgba(235, 240, 247, 0.88);
+    backdrop-filter: blur(14px);
+    box-shadow:
+      0 8px 24px rgba(163, 177, 198, 0.34),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.85);
+  }
+
+  .sg-neu-card {
+    background: linear-gradient(145deg, #F4F7FC 0%, #E7ECF4 100%);
+    border: 1px solid rgba(255, 255, 255, 0.82);
+    box-shadow:
+      10px 10px 22px rgba(163, 177, 198, 0.45),
+      -10px -10px 22px rgba(255, 255, 255, 0.94),
+      inset 0 1px 1px rgba(255, 255, 255, 0.9);
+  }
+
+  .sg-neu-card-sm {
+    background: linear-gradient(145deg, #F3F6FB 0%, #E6ECF4 100%);
+    border: 1px solid rgba(255, 255, 255, 0.8);
+    box-shadow:
+      6px 6px 14px rgba(163, 177, 198, 0.42),
+      -6px -6px 14px rgba(255, 255, 255, 0.94),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  }
+
+  .sg-neu-inset {
+    background: #E8EDF4;
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    box-shadow:
+      inset 4px 4px 9px rgba(163, 177, 198, 0.5),
+      inset -4px -4px 9px rgba(255, 255, 255, 0.92);
+  }
+
+  .sg-neu-btn-gold {
+    background: linear-gradient(135deg, #FFD043 0%, #F59E0B 56%, #E67E00 100%);
+    color: #1F1502;
+    border: 1px solid rgba(255, 240, 190, 0.85);
+    box-shadow:
+      0 8px 18px rgba(245, 158, 11, 0.34),
+      -4px -4px 10px rgba(255, 255, 255, 0.85),
+      inset 0 2px 3px rgba(255, 255, 255, 0.65);
+  }
+
+  .sg-neu-btn-gold:hover {
+    filter: brightness(1.04);
+    transform: translateY(-1px);
+  }
+
+  .sg-neu-btn-gold:active {
+    transform: translateY(0);
+    box-shadow:
+      inset 3px 3px 8px rgba(180, 83, 9, 0.35),
+      0 3px 8px rgba(245, 158, 11, 0.28);
+  }
+
+  .sg-neu-btn-soft {
+    background: linear-gradient(145deg, #F7FAFD 0%, #E7EDF5 100%);
+    color: #1E293B;
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    box-shadow:
+      5px 5px 12px rgba(163, 177, 198, 0.45),
+      -5px -5px 12px rgba(255, 255, 255, 0.96),
+      inset 0 1px 1px rgba(255, 255, 255, 0.9);
+  }
+
+  .sg-neu-btn-soft:hover {
+    background: linear-gradient(145deg, #FFFFFF 0%, #ECF1F8 100%);
+  }
+
+  .sg-neu-btn-soft:active {
+    box-shadow:
+      inset 3px 3px 7px rgba(163, 177, 198, 0.5),
+      inset -3px -3px 7px rgba(255, 255, 255, 0.9);
+  }
+
+  .sg-neu-pill {
+    background: linear-gradient(145deg, #F5F8FC 0%, #E8EEF5 100%);
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    box-shadow:
+      3px 3px 7px rgba(163, 177, 198, 0.38),
+      -3px -3px 7px rgba(255, 255, 255, 0.92);
+  }
+
+  .sg-gold-wordmark {
+    background: linear-gradient(135deg, #92400E 0%, #D97706 42%, #F59E0B 72%, #78350F 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+}

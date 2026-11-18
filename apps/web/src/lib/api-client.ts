@@ -1,5 +1,52 @@
 import axios, { AxiosError } from 'axios';
 
+export type AllowedPageSize = 5 | 10 | 20 | 50;
+
+export interface PaginationMetaDto {
+  page: number;
+  limit: AllowedPageSize;
+  totalItems: number;
+  totalPages: number;
+}
+
+export interface BrandPaletteDto {
+  primaryColor: string;
+  secondaryColor: string;
+  backgroundTint: string;
+  contrastText: '#FFFFFF' | '#0F172A';
+  source: string;
+}
+
+export interface AvailableThemeDto {
+  key: string;
+  name: string;
+  storyTitle: string;
+  description: string;
+  tier: 'FREE' | 'EMAIL_UNLOCKED';
+  locked: boolean;
+}
+
+export interface AuthUserDto {
+  id: string;
+  email: string;
+  fullName: string;
+  role: 'SUPER_ADMIN' | 'AGENCY_ADMIN' | 'CLIENT_OWNER' | 'CLIENT_IT' | 'SALES_REP';
+  isAdmin: boolean;
+  organizationId: string;
+  boundDomains: string[];
+}
+
+export interface UserFavoriteDto {
+  id: string;
+  sandboxSlug: string;
+  domain: string;
+  industryVertical: string;
+  templateKey: string;
+  customLabel: string | null;
+  brandPaletteSnapshot: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface SecurityFindingDto {
   id: string;
   category: string;
@@ -38,6 +85,8 @@ export interface StructuredSiteContentDto {
   originUrl: string;
   brandName: string;
   logoUrl: string | null;
+  faviconUrl?: string | null;
+  brandPalette?: BrandPaletteDto;
   pageTitle: string;
   metaDescription: string;
   canonicalUrl: string;
@@ -104,6 +153,9 @@ export interface PreviewSandboxDto {
   originUrl?: string;
   industryVertical?: string;
   templateKey: string;
+  unlockedLibrary?: boolean;
+  availableThemes?: AvailableThemeDto[];
+  brandPalette?: BrandPaletteDto;
   disableMutations: boolean;
   expiresAt: string;
   securityScore: number;
@@ -151,6 +203,7 @@ export interface FishpondListDto {
     suggested: number;
     scannedDeep: number;
   };
+  pagination: PaginationMetaDto;
   items: FishpondItemDto[];
 }
 
@@ -187,7 +240,22 @@ export interface ReportSummaryItemDto {
   createdAt: string;
 }
 
+export interface ReportsListDto {
+  pagination: PaginationMetaDto;
+  items: ReportSummaryItemDto[];
+}
+
+export interface FavoritesListDto {
+  pagination: PaginationMetaDto;
+  items: UserFavoriteDto[];
+}
+
 export interface DashboardOverviewDto {
+  pagination: {
+    leads: PaginationMetaDto;
+    domains: PaginationMetaDto;
+    wafLogs: PaginationMetaDto;
+  };
   kpis: {
     totalDomains: number;
     totalAudits: number;
@@ -235,9 +303,42 @@ export interface ApiErrorNormalized {
   status: number;
 }
 
+export interface ActiveSandboxRef {
+  previewSlug: string;
+  token: string;
+  domain?: string;
+}
+
+const ACTIVE_SANDBOX_STORAGE_KEY = 'sg_active_sandbox';
+
+export function saveActiveSandboxRef(ref: ActiveSandboxRef) {
+  if (typeof window === 'undefined' || !ref.previewSlug || !ref.token) return;
+  localStorage.setItem(ACTIVE_SANDBOX_STORAGE_KEY, JSON.stringify(ref));
+  sessionStorage.setItem('sg_preview_token', ref.token);
+}
+
+export function getActiveSandboxRef(): ActiveSandboxRef | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(ACTIVE_SANDBOX_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ActiveSandboxRef;
+    if (parsed.previewSlug && parsed.token) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearActiveSandboxRef() {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem(ACTIVE_SANDBOX_STORAGE_KEY);
+  sessionStorage.removeItem('sg_preview_token');
+}
+
 const apiClient = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:4000/api/v1',
-  timeout: 12000,
+  timeout: 15000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -245,11 +346,14 @@ const apiClient = axios.create({
 
 apiClient.interceptors.request.use((config) => {
   if (typeof window !== 'undefined') {
-    const correlationId = crypto.randomUUID();
-    config.headers['X-Correlation-Id'] = correlationId;
+    config.headers['X-Correlation-Id'] = crypto.randomUUID();
     const previewToken = sessionStorage.getItem('sg_preview_token');
     if (previewToken) {
       config.headers['X-SG-Preview-Token'] = previewToken;
+    }
+    const authToken = localStorage.getItem('sg_auth_token');
+    if (authToken) {
+      config.headers.Authorization = `Bearer ${authToken}`;
     }
   }
   return config;
@@ -262,7 +366,7 @@ apiClient.interceptors.response.use(
       code: error.response?.data?.error ?? 'NETWORK_ERROR',
       message:
         error.response?.data?.message ??
-        'Không thể kết nối tới máy chủ SG-Shield. Vui lòng thử lại.',
+        'Không thể kết nối tới máy chủ SO GIÁ. Vui lòng thử lại.',
       status: error.response?.status ?? 500,
     };
     return Promise.reject(normalized);

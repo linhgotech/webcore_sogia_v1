@@ -1,19 +1,26 @@
 import crypto from 'node:crypto';
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import { PrismaClient } from '@prisma/client';
 import client from '@prometheus-io/client';
 import { z } from 'zod';
 import {
+  AddFavoriteSchema,
+  BindSandboxSchema,
+  BootstrapRootSchema,
   ChatMessageSchema,
   CreateSandboxSchema,
+  LoginEmailSchema,
+  RegisterEmailSchema,
   SandboxEventSchema,
   ScanDomainSchema,
 } from './common/validation';
+import { buildPaginationMeta, parsePagination } from './common/pagination';
 import { assertSafePublicOrigin, SsrfBlockedError } from './common/ssrf-guard';
 import { SlidingWindowRateLimiter } from './common/rate-limiter';
 import { createCacheClient } from './common/redis-client';
 import { ensureExtendedSgTables } from './common/db-bootstrap';
+import { AuthError, AuthService, type SafeUserView } from './modules/auth/auth.service';
 import { EdgeProxyService } from './modules/proxy/edge-proxy.service';
 import { SandboxLeadService } from './modules/sandbox/sandbox-lead.service';
 import { SeoMetadataService } from './modules/seo/seo-metadata.service';
@@ -102,13 +109,200 @@ const passiveEasmService = new PassiveEasmService(
   edgeCnameBaseDomain
 );
 const fishpondService = new FishpondService(prisma, passiveEasmService);
+const authService = new AuthService(prisma);
+
+async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promise<SafeUserView | null> {
+  const user = await authService.getSessionUserFromAuthHeader(request.headers.authorization);
+  if (!user) {
+    reply.status(401).send({
+      error: 'AUTH_REQUIRED',
+      message: 'Vui lòng đăng nhập để sử dụng tính năng này.',
+    });
+    return null;
+  }
+  return user;
+}
+
+async function requireAdmin(request: FastifyRequest, reply: FastifyReply): Promise<SafeUserView | null> {
+  const user = await requireAuth(request, reply);
+  if (!user) return null;
+  if (!user.isAdmin) {
+    reply.status(403).send({
+      error: 'ADMIN_ROLE_REQUIRED',
+      message: 'Chỉ Root Admin hoặc Admin mới có quyền quét và kiểm tra tên miền khách hàng.',
+    });
+    return null;
+  }
+  return user;
+}
+
+app.get('/api/v1/auth/status', async () => {
+  return authService.getAuthStatus();
+});
+
+app.post('/api/v1/auth/bootstrap-root', async (request, reply) => {
+  const rl = await rateLimiter.consume(`auth-boot:${request.ip}`, 10, 60);
+  if (!rl.allowed) {
+    return reply.status(429).send({ error: 'RATE_LIMITED', retryAfter: rl.resetAfterSeconds });
+  }
+  const parsed = BootstrapRootSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  try {
+    const result = await authService.bootstrapRootAdmin(parsed.data);
+    return reply.status(201).send(result);
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return reply.status(err.statusCode).send({ error: err.code, message: err.message });
+    }
+    throw err;
+  }
+});
+
+app.post('/api/v1/auth/register', async (request, reply) => {
+  const rl = await rateLimiter.consume(`auth-reg:${request.ip}`, 15, 60);
+  if (!rl.allowed) {
+    return reply.status(429).send({ error: 'RATE_LIMITED', retryAfter: rl.resetAfterSeconds });
+  }
+  const parsed = RegisterEmailSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  try {
+    const result = await authService.registerWithEmail(parsed.data);
+    return reply.status(201).send(result);
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return reply.status(err.statusCode).send({ error: err.code, message: err.message });
+    }
+    throw err;
+  }
+});
+
+app.post('/api/v1/auth/login', async (request, reply) => {
+  const rl = await rateLimiter.consume(`auth-login:${request.ip}`, 20, 60);
+  if (!rl.allowed) {
+    return reply.status(429).send({ error: 'RATE_LIMITED', retryAfter: rl.resetAfterSeconds });
+  }
+  const parsed = LoginEmailSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  try {
+    const result = await authService.loginWithEmail(parsed.data);
+    return reply.send(result);
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return reply.status(err.statusCode).send({ error: err.code, message: err.message });
+    }
+    throw err;
+  }
+});
+
+app.get('/api/v1/auth/me', async (request, reply) => {
+  const user = await requireAuth(request, reply);
+  if (!user) return;
+  return { user };
+});
+
+app.post('/api/v1/auth/bind-sandbox', async (request, reply) => {
+  const user = await requireAuth(request, reply);
+  if (!user) return;
+  const parsed = BindSandboxSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  const boundDomain = await authService.tryBindSandboxToUser(
+    user.id,
+    parsed.data.previewSlug,
+    parsed.data.previewToken
+  );
+  const refreshed = await authService.buildSafeUser(user.id);
+  return { boundDomain, user: refreshed };
+});
+
+app.get<{ Querystring: { template?: string; path?: string } }>(
+  '/api/v1/auth/my-sandbox',
+  async (request, reply) => {
+    const user = await requireAuth(request, reply);
+    if (!user) return;
+    const slug = await sandboxLeadService.findLatestSandboxSlugForOrganization(user.organizationId);
+    if (!slug) {
+      return reply.status(404).send({
+        error: 'NO_BOUND_SANDBOX',
+        message: 'Tài khoản của bạn chưa liên kết liên kết Sandbox website nào.',
+      });
+    }
+    const result = await sandboxLeadService.getValidatedSandbox(slug, '', {
+      path: request.query.path,
+      templateKey: request.query.template,
+      allowOwnerSessionOrgId: user.organizationId,
+      isEmailAuthenticated: true,
+    });
+    if (!result.authorized) {
+      return reply.status(result.reason === 'SANDBOX_EXPIRED' ? 410 : 403).send({ error: result.reason });
+    }
+    return result.sandbox;
+  }
+);
+
+app.get<{ Querystring: { sandboxSlug?: string; page?: string; limit?: string } }>(
+  '/api/v1/favorites',
+  async (request, reply) => {
+    const user = await requireAuth(request, reply);
+    if (!user) return;
+    const { page, limit } = parsePagination(request.query.page, request.query.limit, 10);
+    return authService.listFavorites({
+      userId: user.id,
+      sandboxSlug: request.query.sandboxSlug,
+      page,
+      limit,
+    });
+  }
+);
+
+app.post('/api/v1/favorites', async (request, reply) => {
+  const user = await requireAuth(request, reply);
+  if (!user) return;
+  const parsed = AddFavoriteSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  try {
+    const fav = await authService.addFavorite(user, {
+      ...parsed.data,
+      previewToken:
+        parsed.data.previewToken ?? (request.headers['x-sg-preview-token'] as string | undefined),
+    });
+    return reply.status(201).send(fav);
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return reply.status(err.statusCode).send({ error: err.code, message: err.message });
+    }
+    throw err;
+  }
+});
+
+app.delete<{ Params: { id: string } }>('/api/v1/favorites/:id', async (request, reply) => {
+  const user = await requireAuth(request, reply);
+  if (!user) return;
+  try {
+    return await authService.removeFavorite(user.id, request.params.id);
+  } catch (err) {
+    if (err instanceof AuthError) {
+      return reply.status(err.statusCode).send({ error: err.code, message: err.message });
+    }
+    throw err;
+  }
+});
 
 app.get('/api/v1/health', async () => {
   await prisma.$queryRaw`SELECT 1`;
   await redis.ping();
   return {
     status: 'ok',
-    service: 'sg-shield-api-proxy',
+    service: 'so-gia-api-proxy',
     cache: redis.mode,
     timestamp: new Date().toISOString(),
   };
@@ -126,6 +320,9 @@ app.get('/metrics', async (request, reply) => {
 });
 
 app.post('/api/v1/audits/scan', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
+
   const rl = await rateLimiter.consume(`scan:${request.ip}`, 10, 60);
   if (!rl.allowed) {
     return reply.status(429).send({ error: 'SCAN_RATE_LIMITED', retryAfter: rl.resetAfterSeconds });
@@ -155,122 +352,163 @@ app.post('/api/v1/audits/scan', async (request, reply) => {
   }
 });
 
-app.get('/api/v1/reports', async () => {
-  const audits = await prisma.sgSecurityAudit.findMany({
-    where: { isPublicReport: true },
-    orderBy: { createdAt: 'desc' },
-    take: 30,
-    include: {
-      targetDomain: true,
-      _count: { select: { findings: true } },
-      previewSandboxes: {
-        where: { status: 'ACTIVE' },
-        orderBy: { createdAt: 'desc' },
-        take: 1,
-      },
-    },
-  });
+app.get<{ Querystring: { page?: string; limit?: string; riskLevel?: string } }>(
+  '/api/v1/reports',
+  async (request, reply) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
 
-  return {
-    items: audits.map((a) => ({
-      auditId: a.id,
-      publicSlug: a.publicSlug,
-      domain: a.targetDomain.domain,
-      industryVertical: a.targetDomain.industryVertical,
-      domainStatus: a.targetDomain.status,
-      securityScore: a.securityScore,
-      uxScore: a.uxScore,
-      seoScore: a.seoScore,
-      overallRiskLevel: a.overallRiskLevel,
-      findingsCount: a._count.findings,
-      hasActiveSandbox: a.previewSandboxes.length > 0,
-      createdAt: a.createdAt,
-    })),
-  };
-});
+    const { page, limit } = parsePagination(request.query.page, request.query.limit, 10);
+    const validRisk = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(request.query.riskLevel ?? '')
+      ? (request.query.riskLevel as 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW')
+      : undefined;
 
-app.get('/api/v1/dashboard/overview', async () => {
-  const [
-    totalDomains,
-    totalAudits,
-    totalSandboxes,
-    hotLeadsCount,
-    warmLeadsCount,
-    totalWafBlocked,
-    recentLeads,
-    recentDomains,
-    recentWafLogs,
-  ] = await Promise.all([
-    prisma.sgTargetDomain.count(),
-    prisma.sgSecurityAudit.count(),
-    prisma.sgPreviewSandbox.count({ where: { status: 'ACTIVE' } }),
-    prisma.sgLead.count({ where: { leadTier: 'HOT' } }),
-    prisma.sgLead.count({ where: { leadTier: 'WARM' } }),
-    prisma.sgWafLog.count({ where: { actionTaken: 'BLOCKED' } }),
-    prisma.sgLead.findMany({
-      orderBy: [{ leadScore: 'desc' }, { updatedAt: 'desc' }],
-      take: 15,
+    const where = {
+      isPublicReport: true,
+      overallRiskLevel: validRisk,
+    };
+
+    const totalItems = await prisma.sgSecurityAudit.count({ where });
+    const pagination = buildPaginationMeta(page, limit, totalItems);
+    const audits = await prisma.sgSecurityAudit.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      skip: (pagination.page - 1) * pagination.limit,
+      take: pagination.limit,
       include: {
         targetDomain: true,
-        audit: { select: { publicSlug: true, securityScore: true, uxScore: true } },
+        _count: { select: { findings: true } },
+        previewSandboxes: {
+          where: { status: 'ACTIVE' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
       },
-    }),
-    prisma.sgTargetDomain.findMany({
-      orderBy: { updatedAt: 'desc' },
-      take: 15,
-      include: { proxyConfig: true },
-    }),
-    prisma.sgWafLog.findMany({
-      orderBy: { createdAt: 'desc' },
-      take: 15,
-      include: { targetDomain: { select: { domain: true } } },
-    }),
-  ]);
+    });
 
-  return {
-    kpis: {
+    return {
+      pagination,
+      items: audits.map((a) => ({
+        auditId: a.id,
+        publicSlug: a.publicSlug,
+        domain: a.targetDomain.domain,
+        industryVertical: a.targetDomain.industryVertical,
+        domainStatus: a.targetDomain.status,
+        securityScore: a.securityScore,
+        uxScore: a.uxScore,
+        seoScore: a.seoScore,
+        overallRiskLevel: a.overallRiskLevel,
+        findingsCount: a._count.findings,
+        hasActiveSandbox: a.previewSandboxes.length > 0,
+        createdAt: a.createdAt,
+      })),
+    };
+  }
+);
+
+app.get<{ Querystring: { page?: string; limit?: string } }>(
+  '/api/v1/dashboard/overview',
+  async (request, reply) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+
+    const { page, limit } = parsePagination(request.query.page, request.query.limit, 10);
+
+    const [
       totalDomains,
       totalAudits,
       totalSandboxes,
       hotLeadsCount,
       warmLeadsCount,
       totalWafBlocked,
-    },
-    recentLeads: recentLeads.map((l) => ({
-      id: l.id,
-      domain: l.targetDomain.domain,
-      reportSlug: l.audit.publicSlug,
-      securityScore: l.audit.securityScore,
-      uxScore: l.audit.uxScore,
-      leadScore: l.leadScore,
-      leadTier: l.leadTier,
-      pipelineStage: l.pipelineStage,
-      updatedAt: l.updatedAt,
-    })),
-    recentDomains: recentDomains.map((d) => ({
-      id: d.id,
-      domain: d.domain,
-      status: d.status,
-      industryVertical: d.industryVertical,
-      cnameTarget: d.cnameTarget,
-      proxyEnabled: d.proxyConfig?.isEnabled ?? false,
-      wafMode: d.proxyConfig?.wafMode ?? 'BLOCK',
-      updatedAt: d.updatedAt,
-    })),
-    recentWafLogs: recentWafLogs.map((w) => ({
-      id: w.id,
-      domain: w.targetDomain.domain,
-      method: w.requestMethod,
-      path: w.requestPath,
-      ruleId: w.ruleId,
-      actionTaken: w.actionTaken,
-      riskScore: w.riskScore,
-      createdAt: w.createdAt,
-    })),
-  };
-});
+      totalLeadsAll,
+      recentLeads,
+      recentDomains,
+      recentWafLogs,
+    ] = await Promise.all([
+      prisma.sgTargetDomain.count(),
+      prisma.sgSecurityAudit.count(),
+      prisma.sgPreviewSandbox.count({ where: { status: 'ACTIVE' } }),
+      prisma.sgLead.count({ where: { leadTier: 'HOT' } }),
+      prisma.sgLead.count({ where: { leadTier: 'WARM' } }),
+      prisma.sgWafLog.count({ where: { actionTaken: 'BLOCKED' } }),
+      prisma.sgLead.count(),
+      prisma.sgLead.findMany({
+        orderBy: [{ leadScore: 'desc' }, { updatedAt: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          targetDomain: true,
+          audit: { select: { publicSlug: true, securityScore: true, uxScore: true } },
+        },
+      }),
+      prisma.sgTargetDomain.findMany({
+        orderBy: { updatedAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: { proxyConfig: true },
+      }),
+      prisma.sgWafLog.findMany({
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: { targetDomain: { select: { domain: true } } },
+      }),
+    ]);
+
+    return {
+      pagination: {
+        leads: buildPaginationMeta(page, limit, totalLeadsAll),
+        domains: buildPaginationMeta(page, limit, totalDomains),
+        wafLogs: buildPaginationMeta(page, limit, totalWafBlocked),
+      },
+      kpis: {
+        totalDomains,
+        totalAudits,
+        totalSandboxes,
+        hotLeadsCount,
+        warmLeadsCount,
+        totalWafBlocked,
+      },
+      recentLeads: recentLeads.map((l) => ({
+        id: l.id,
+        domain: l.targetDomain.domain,
+        reportSlug: l.audit.publicSlug,
+        securityScore: l.audit.securityScore,
+        uxScore: l.audit.uxScore,
+        leadScore: l.leadScore,
+        leadTier: l.leadTier,
+        pipelineStage: l.pipelineStage,
+        updatedAt: l.updatedAt,
+      })),
+      recentDomains: recentDomains.map((d) => ({
+        id: d.id,
+        domain: d.domain,
+        status: d.status,
+        industryVertical: d.industryVertical,
+        cnameTarget: d.cnameTarget,
+        proxyEnabled: d.proxyConfig?.isEnabled ?? false,
+        wafMode: d.proxyConfig?.wafMode ?? 'BLOCK',
+        updatedAt: d.updatedAt,
+      })),
+      recentWafLogs: recentWafLogs.map((w) => ({
+        id: w.id,
+        domain: w.targetDomain.domain,
+        method: w.requestMethod,
+        path: w.requestPath,
+        ruleId: w.ruleId,
+        actionTaken: w.actionTaken,
+        riskScore: w.riskScore,
+        createdAt: w.createdAt,
+      })),
+    };
+  }
+);
 
 app.post('/api/v1/proxy/activate', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
+
   const schema = z.object({
     targetDomainId: z.string().uuid(),
     wafMode: z.enum(['MONITOR', 'BLOCK']).default('BLOCK'),
@@ -341,6 +579,8 @@ app.post('/api/v1/proxy/activate', async (request, reply) => {
 app.post<{ Params: { auditId: string } }>(
   '/api/v1/audits/:auditId/deep-scan',
   async (request, reply) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
     const schema = z.object({ maxPages: z.number().int().min(1).max(15).default(8) });
     const parsed = schema.safeParse(request.body ?? {});
     const maxPages = parsed.success ? parsed.data.maxPages : 8;
@@ -349,22 +589,29 @@ app.post<{ Params: { auditId: string } }>(
   }
 );
 
-app.get<{ Querystring: { status?: string; vertical?: string } }>(
+app.get<{ Querystring: { status?: string; vertical?: string; page?: string; limit?: string } }>(
   '/api/v1/fishpond',
-  async (request) => {
+  async (request, reply) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
     const validVertical = ['HEALTHCARE', 'EDUCATION', 'RETAIL', 'CORPORATE', 'PORTAL'].includes(
       request.query.vertical ?? ''
     )
       ? (request.query.vertical as 'HEALTHCARE' | 'EDUCATION' | 'RETAIL' | 'CORPORATE' | 'PORTAL')
       : undefined;
+    const { page, limit } = parsePagination(request.query.page, request.query.limit, 10);
     return fishpondService.listFishpond({
       status: request.query.status,
       industryVertical: validVertical,
+      page,
+      limit,
     });
   }
 );
 
 app.post('/api/v1/fishpond/suggest', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
   const schema = z.object({
     industryVertical: z.enum(['HEALTHCARE', 'EDUCATION', 'RETAIL', 'CORPORATE', 'PORTAL']),
   });
@@ -377,6 +624,8 @@ app.post('/api/v1/fishpond/suggest', async (request, reply) => {
 });
 
 app.post('/api/v1/fishpond/import', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
   const schema = z.object({
     domains: z.array(z.string()).min(1).max(25),
     industryVertical: z
@@ -397,12 +646,17 @@ app.post('/api/v1/fishpond/import', async (request, reply) => {
 app.post<{ Params: { id: string } }>(
   '/api/v1/fishpond/:id/deep-scan',
   async (request, reply) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
     const result = await fishpondService.triggerDeepScanFromFishpond(request.params.id);
     return reply.send(result);
   }
 );
 
 app.get<{ Params: { slug: string } }>('/api/v1/reports/:slug', async (request, reply) => {
+  const user = await requireAuth(request, reply);
+  if (!user) return;
+
   const audit = await prisma.sgSecurityAudit.findUnique({
     where: { publicSlug: request.params.slug },
     include: {
@@ -421,6 +675,13 @@ app.get<{ Params: { slug: string } }>('/api/v1/reports/:slug', async (request, r
 
   if (!audit) {
     return reply.status(404).send({ error: 'REPORT_NOT_FOUND' });
+  }
+
+  if (!user.isAdmin && audit.targetDomain.organizationId !== user.organizationId) {
+    return reply.status(403).send({
+      error: 'FORBIDDEN_REPORT_ACCESS',
+      message: 'Chỉ Root Admin/Admin hoặc chủ sở hữu tên miền mới có quyền xem báo cáo kiểm tra chi tiết.',
+    });
   }
 
   const jsonLd = seoMetadataService.buildReportJsonLd({
@@ -473,6 +734,8 @@ app.get<{ Params: { slug: string } }>('/api/v1/reports/:slug', async (request, r
 });
 
 app.post('/api/v1/sandboxes', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
   const parsed = CreateSandboxSchema.safeParse(request.body);
   if (!parsed.success) {
     return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
@@ -490,14 +753,18 @@ app.get<{
     reply.header('X-Robots-Tag', 'noindex, nofollow, noarchive');
     const token =
       request.query.token ?? (request.headers['x-sg-preview-token'] as string | undefined) ?? '';
+    const user = await authService.getSessionUserFromAuthHeader(request.headers.authorization);
 
-    if (!token) {
+    if (!token && !user) {
       return reply.status(401).send({ error: 'MISSING_PREVIEW_TOKEN' });
     }
 
     const result = await sandboxLeadService.getValidatedSandbox(request.params.previewSlug, token, {
       path: request.query.path,
       templateKey: request.query.template,
+      allowOwnerSessionOrgId: user?.organizationId,
+      isAdminAuthorized: Boolean(user?.isAdmin),
+      isEmailAuthenticated: Boolean(user),
     });
     if (!result.authorized) {
       return reply.status(result.reason === 'SANDBOX_EXPIRED' ? 410 : 403).send({
@@ -577,6 +844,7 @@ app.all('/edge-proxy/*', async (request, reply) => {
 
 const port = Number(process.env.PORT ?? 4000);
 ensureExtendedSgTables(prisma)
+  .then(() => authService.ensureRootAdminFromEnv())
   .then(() => app.listen({ port, host: '0.0.0.0' }))
   .catch((err) => {
     app.log.error(err);

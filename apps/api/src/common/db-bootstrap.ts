@@ -49,8 +49,20 @@ export async function ensureExtendedSgTables(prisma: PrismaClient): Promise<void
     )`,
     `CREATE INDEX IF NOT EXISTS idx_sg_fishpond_status_score ON sg_prospect_fishpond(status, opportunity_score DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_sg_fishpond_vertical ON sg_prospect_fishpond(industry_vertical)`,
+    `CREATE TABLE IF NOT EXISTS sg_user_favorites (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES sg_users(id) ON DELETE CASCADE,
+      sandbox_id UUID NOT NULL REFERENCES sg_preview_sandboxes(id) ON DELETE CASCADE,
+      template_key VARCHAR(80) NOT NULL,
+      custom_label VARCHAR(120) NULL,
+      brand_palette_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT uq_sg_user_favorites_user_sandbox_tpl UNIQUE (user_id, sandbox_id, template_key)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_sg_user_favorites_user_created ON sg_user_favorites(user_id, created_at DESC)`,
     `ALTER TABLE sg_crawled_pages ENABLE ROW LEVEL SECURITY`,
     `ALTER TABLE sg_prospect_fishpond ENABLE ROW LEVEL SECURITY`,
+    `ALTER TABLE sg_user_favorites ENABLE ROW LEVEL SECURITY`,
   ];
 
   for (const sql of statements) {
@@ -59,11 +71,13 @@ export async function ensureExtendedSgTables(prisma: PrismaClient): Promise<void
 
   // Harden PostgREST policies idempotently (ignore if anon/authenticated roles differ in local Postgres)
   const securityStatements = [
-    `REVOKE ALL ON TABLE sg_crawled_pages, sg_prospect_fishpond FROM anon, authenticated`,
+    `REVOKE ALL ON TABLE sg_crawled_pages, sg_prospect_fishpond, sg_user_favorites FROM anon, authenticated`,
     `DROP POLICY IF EXISTS sg_deny_public_api ON sg_crawled_pages`,
     `CREATE POLICY sg_deny_public_api ON sg_crawled_pages FOR ALL TO anon, authenticated USING (false) WITH CHECK (false)`,
     `DROP POLICY IF EXISTS sg_deny_public_api ON sg_prospect_fishpond`,
     `CREATE POLICY sg_deny_public_api ON sg_prospect_fishpond FOR ALL TO anon, authenticated USING (false) WITH CHECK (false)`,
+    `DROP POLICY IF EXISTS sg_deny_public_api ON sg_user_favorites`,
+    `CREATE POLICY sg_deny_public_api ON sg_user_favorites FOR ALL TO anon, authenticated USING (false) WITH CHECK (false)`,
   ];
 
   for (const sql of securityStatements) {

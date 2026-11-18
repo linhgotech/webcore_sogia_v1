@@ -7,7 +7,7 @@ import SiteHeader from '../../components/SiteHeader';
 
 const PLANS = [
   {
-    name: 'Shield Starter',
+    name: 'SO GIÁ Starter',
     tagline: 'Lá chắn WAF & SSL Edge cho Website SME',
     setupFee: '2.500.000đ (1 lần)',
     monthlyVnd: 1500000,
@@ -19,14 +19,14 @@ const PLANS = [
     ],
   },
   {
-    name: 'Experience Pro',
-    tagline: 'Thay áo Giao diện Biên + WAF + Tối ưu SEO',
+    name: 'SO GIÁ Experience Pro',
+    tagline: 'Thay áo Giao diện Thương hiệu + WAF + Tối ưu SEO',
     setupFee: '4.900.000đ (1 lần)',
     monthlyVnd: 2900000,
     recommended: true,
     features: [
-      'Bao gồm toàn bộ tính năng gói Shield Starter',
-      'Biến đổi DOM/UI động chuẩn di động qua Smart Reverse Proxy',
+      'Bao gồm toàn bộ tính năng gói SO GIÁ Starter',
+      'Biến đổi UI/UX chuẩn di động đồng bộ Logo & Màu sắc thương hiệu',
       'Tự động sinh JSON-LD Schema & tối ưu Core Web Vitals (LCP/CLS)',
       'Huy hiệu xác thực chính chủ chống giả mạo thương hiệu',
       'Báo cáo WAF & chuyển đổi theo thời gian thực',
@@ -50,24 +50,24 @@ export default function PricingPage() {
   const [annual, setAnnual] = useState(true);
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className="sg-neu-page min-h-screen">
       <SiteHeader />
 
       <main className="mx-auto max-w-6xl space-y-10 px-6 py-12">
         <header className="text-center">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
-            <ShieldCheck className="h-4 w-4" />
+          <span className="sg-neu-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-extrabold text-amber-800">
+            <ShieldCheck className="h-4 w-4 text-amber-600" />
             Chi phí bằng ~1/10 so với đập web cũ làm lại
           </span>
-          <h1 className="mt-3 text-3xl font-extrabold text-[#0A1628] sm:text-4xl">
+          <h1 className="mt-3 text-3xl font-black text-slate-900 sm:text-4xl">
             Bảng giá Chuyển đổi Biên &amp; Duy trì Lá chắn WAF 24/7
           </h1>
-          <div className="mt-6 inline-flex rounded-xl border border-slate-300 bg-white p-1">
+          <div className="sg-neu-inset mt-6 inline-flex gap-1 rounded-2xl p-1.5">
             <button
               type="button"
               onClick={() => setAnnual(false)}
-              className={`rounded-lg px-4 py-1.5 text-xs font-semibold ${
-                !annual ? 'bg-[#0A1628] text-white' : 'text-slate-600'
+              className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+                !annual ? 'sg-neu-btn-gold' : 'text-slate-600'
               }`}
             >
               Thanh toán Tháng
@@ -75,8 +75,8 @@ export default function PricingPage() {
             <button
               type="button"
               onClick={() => setAnnual(true)}
-              className={`rounded-lg px-4 py-1.5 text-xs font-semibold ${
-                annual ? 'bg-[#10B981] text-[#0A1628]' : 'text-slate-600'
+              className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+                annual ? 'sg-neu-btn-gold' : 'text-slate-600'
               }`}
             >
               Thanh toán Năm (Tiết kiệm 20%)
@@ -90,39 +90,32 @@ export default function PricingPage() {
             return (
               <article
                 key={plan.name}
-                className={`flex flex-col justify-between rounded-2xl p-7 ${
-                  plan.recommended
-                    ? 'border-2 border-[#10B981] bg-[#0A1628] text-white shadow-xl'
-                    : 'border border-slate-200 bg-white text-[#0F172A] shadow-sm'
+                className={`sg-neu-card flex flex-col justify-between rounded-3xl p-7 ${
+                  plan.recommended ? 'ring-2 ring-amber-400/80' : ''
                 }`}
               >
                 <div>
                   {plan.recommended && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#10B981] px-2.5 py-0.5 text-[11px] font-bold text-[#0A1628]">
+                    <span className="sg-neu-btn-gold inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-extrabold">
                       <Sparkles className="h-3 w-3" />
                       Phổ biến nhất cho SME
                     </span>
                   )}
-                  <h2 className="mt-3 text-xl font-bold">{plan.name}</h2>
-                  <p className={`mt-1 text-xs ${plan.recommended ? 'text-slate-300' : 'text-slate-500'}`}>
-                    {plan.tagline}
-                  </p>
+                  <h2 className="mt-3 text-xl font-black text-slate-900">{plan.name}</h2>
+                  <p className="mt-1 text-xs text-slate-500">{plan.tagline}</p>
                   <div className="mt-5">
-                    <span className="text-3xl font-extrabold">
+                    <span className="text-3xl font-black text-slate-900">
                       {price.toLocaleString('vi-VN')}đ
                     </span>
-                    <span className={`text-xs ${plan.recommended ? 'text-slate-300' : 'text-slate-500'}`}>
-                      {' '}
-                      / tháng
-                    </span>
-                    <div className={`mt-1 text-xs ${plan.recommended ? 'text-[#10B981]' : 'text-emerald-700'}`}>
+                    <span className="text-xs text-slate-500"> / tháng</span>
+                    <div className="mt-1 text-xs font-bold text-emerald-700">
                       Phí thiết lập: {plan.setupFee}
                     </div>
                   </div>
-                  <ul className="mt-6 space-y-2.5 text-xs">
+                  <ul className="mt-6 space-y-2.5 text-xs text-slate-700">
                     {plan.features.map((f) => (
                       <li key={f} className="flex items-start gap-2">
-                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#10B981]" />
+                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                         <span>{f}</span>
                       </li>
                     ))}
@@ -130,37 +123,34 @@ export default function PricingPage() {
                 </div>
 
                 <Link
-                  href="/"
-                  className={`mt-8 block rounded-xl py-3 text-center text-xs font-bold transition ${
-                    plan.recommended
-                      ? 'bg-[#10B981] text-[#0A1628] hover:bg-emerald-400'
-                      : 'bg-[#0A1628] text-white hover:bg-[#1E3A5F]'
+                  href="/login"
+                  className={`mt-8 block rounded-2xl py-3 text-center text-xs font-extrabold transition ${
+                    plan.recommended ? 'sg-neu-btn-gold' : 'sg-neu-btn-soft text-slate-800'
                   }`}
                 >
-                  Tạo Bản Xem Trước Trước Khi Đăng Ký
+                  Đăng nhập để Trải nghiệm Giao diện
                 </Link>
               </article>
             );
           })}
         </section>
 
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-6">
+        <section className="sg-neu-card flex flex-wrap items-center justify-between gap-4 rounded-3xl p-6">
           <div className="flex items-center gap-3">
-            <Building2 className="h-8 w-8 text-[#0A1628]" />
+            <div className="sg-neu-card-sm flex h-12 w-12 items-center justify-center rounded-2xl">
+              <Building2 className="h-6 w-6 text-amber-600" />
+            </div>
             <div>
-              <h2 className="text-base font-bold text-[#0A1628]">
+              <h2 className="text-base font-extrabold text-slate-900">
                 Chương trình Đối tác White-Label cho Agency Thiết kế Web
               </h2>
               <p className="text-xs text-slate-600">
-                Biến danh sách website khách hàng cũ thành nguồn thu thuê bao WAF + AI CSKH định kỳ hàng tháng.
+                Biến danh sách website khách hàng cũ thành nguồn thu thuê bao WAF + Giao diện SO GIÁ định kỳ hàng tháng.
               </p>
             </div>
           </div>
-          <Link
-            href="/quan-tri"
-            className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-[#0A1628] hover:bg-slate-100"
-          >
-            Mở Command Center
+          <Link href="/login" className="sg-neu-btn-soft rounded-2xl px-4 py-2.5 text-xs font-extrabold text-slate-800">
+            Đăng nhập Quản trị
           </Link>
         </section>
       </main>

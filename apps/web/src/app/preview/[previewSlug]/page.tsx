@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import InteractivePreviewBar from '../../../components/InteractivePreviewBar';
 
 export const metadata: Metadata = {
-  title: 'Bản xem trước Giao diện Mới & WAF | SG-Shield Sandbox',
+  title: 'Bản xem trước Giao diện Mới & WAF | SO GIÁ Sandbox',
   robots: {
     index: false,
     follow: false,

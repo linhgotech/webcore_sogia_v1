@@ -2,34 +2,59 @@
 
 import { useMutation, useQuery } from '@tanstack/react-query';
 import apiClient, {
+  type AllowedPageSize,
   type ApiErrorNormalized,
+  type AuthUserDto,
   type DashboardOverviewDto,
   type DigitalHealthReportDto,
+  type FavoritesListDto,
   type FishpondListDto,
   type PreviewSandboxDto,
-  type ReportSummaryItemDto,
+  type ReportsListDto,
   type ScanDiagnosisDto,
+  type UserFavoriteDto,
 } from '../lib/api-client';
 
-export function useReportsList() {
-  return useQuery<{ items: ReportSummaryItemDto[] }, ApiErrorNormalized>({
-    queryKey: ['sg-reports-list'],
+export function useReportsList(params: {
+  page: number;
+  limit: AllowedPageSize;
+  riskLevel?: string;
+  enabled?: boolean;
+}) {
+  return useQuery<ReportsListDto, ApiErrorNormalized>({
+    queryKey: ['sg-reports-list', params.page, params.limit, params.riskLevel ?? 'ALL'],
     queryFn: async () => {
-      const { data } = await apiClient.get<{ items: ReportSummaryItemDto[] }>('/reports');
+      const { data } = await apiClient.get<ReportsListDto>('/reports', {
+        params: {
+          page: params.page,
+          limit: params.limit,
+          riskLevel: params.riskLevel && params.riskLevel !== 'ALL' ? params.riskLevel : undefined,
+        },
+      });
       return data;
     },
-    staleTime: 30_000,
+    enabled: params.enabled ?? true,
+    staleTime: 20_000,
+    retry: false,
   });
 }
 
-export function useDashboardOverview() {
+export function useDashboardOverview(params: {
+  page: number;
+  limit: AllowedPageSize;
+  enabled?: boolean;
+}) {
   return useQuery<DashboardOverviewDto, ApiErrorNormalized>({
-    queryKey: ['sg-dashboard-overview'],
+    queryKey: ['sg-dashboard-overview', params.page, params.limit],
     queryFn: async () => {
-      const { data } = await apiClient.get<DashboardOverviewDto>('/dashboard/overview');
+      const { data } = await apiClient.get<DashboardOverviewDto>('/dashboard/overview', {
+        params: { page: params.page, limit: params.limit },
+      });
       return data;
     },
+    enabled: params.enabled ?? true,
     refetchInterval: 30_000,
+    retry: false,
   });
 }
 
@@ -62,6 +87,7 @@ export function useDigitalHealthReport(slug: string, initialData?: DigitalHealth
     },
     initialData,
     staleTime: 60_000,
+    retry: false,
   });
 }
 
@@ -95,19 +121,70 @@ export function usePreviewSandbox(
   previewSlug: string,
   token: string,
   path = '/',
-  template?: string
+  template?: string,
+  allowOwnerSession = false
 ) {
   return useQuery<PreviewSandboxDto, ApiErrorNormalized>({
-    queryKey: ['sg-sandbox', previewSlug, token, path, template ?? 'default'],
+    queryKey: ['sg-sandbox', previewSlug, token || 'session', path, template ?? 'default'],
     queryFn: async () => {
-      const { data } = await apiClient.get<PreviewSandboxDto>(
-        `/sandboxes/${previewSlug}`,
-        { params: { token, path, template } }
-      );
+      const { data } = await apiClient.get<PreviewSandboxDto>(`/sandboxes/${previewSlug}`, {
+        params: { token: token || undefined, path, template },
+      });
       return data;
     },
-    enabled: Boolean(previewSlug && token),
+    enabled: Boolean(previewSlug && (token || allowOwnerSession)),
     retry: false,
+  });
+}
+
+export function useMyBoundSandbox(path = '/', template?: string, enabled = false) {
+  return useQuery<PreviewSandboxDto, ApiErrorNormalized>({
+    queryKey: ['sg-my-sandbox', path, template ?? 'default'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<PreviewSandboxDto>('/auth/my-sandbox', {
+        params: { path, template },
+      });
+      return data;
+    },
+    enabled,
+    retry: false,
+  });
+}
+
+export function useFavoritesList(
+  params: { sandboxSlug?: string; page: number; limit: AllowedPageSize },
+  enabled = false
+) {
+  return useQuery<FavoritesListDto, ApiErrorNormalized>({
+    queryKey: ['sg-favorites', params.sandboxSlug ?? 'all', params.page, params.limit],
+    queryFn: async () => {
+      const { data } = await apiClient.get<FavoritesListDto>('/favorites', { params });
+      return data;
+    },
+    enabled,
+    staleTime: 10_000,
+  });
+}
+
+export function useAddFavorite() {
+  return useMutation<
+    UserFavoriteDto,
+    ApiErrorNormalized,
+    { sandboxSlug: string; templateKey: string; customLabel?: string; previewToken?: string }
+  >({
+    mutationFn: async (payload) => {
+      const { data } = await apiClient.post<UserFavoriteDto>('/favorites', payload);
+      return data;
+    },
+  });
+}
+
+export function useRemoveFavorite() {
+  return useMutation<{ deleted: boolean; id: string }, ApiErrorNormalized, string>({
+    mutationFn: async (favoriteId) => {
+      const { data } = await apiClient.delete(`/favorites/${favoriteId}`);
+      return data;
+    },
   });
 }
 
@@ -124,16 +201,23 @@ export function useDeepScanAudit() {
   });
 }
 
-export function useFishpondList(status = 'ALL') {
+export function useFishpondList(params: {
+  status?: string;
+  page: number;
+  limit: AllowedPageSize;
+  enabled?: boolean;
+}) {
   return useQuery<FishpondListDto, ApiErrorNormalized>({
-    queryKey: ['sg-fishpond', status],
+    queryKey: ['sg-fishpond', params.status ?? 'ALL', params.page, params.limit],
     queryFn: async () => {
       const { data } = await apiClient.get<FishpondListDto>('/fishpond', {
-        params: { status },
+        params: { status: params.status ?? 'ALL', page: params.page, limit: params.limit },
       });
       return data;
     },
+    enabled: params.enabled ?? true,
     staleTime: 15_000,
+    retry: false,
   });
 }
 
@@ -200,6 +284,56 @@ export function useSendCustomerChat(sessionId: string) {
         ...payload,
         channel: 'PREVIEW_WIDGET',
       });
+      return data;
+    },
+  });
+}
+
+export function useAuthStatus() {
+  return useQuery<{ rootInitialized: boolean }, ApiErrorNormalized>({
+    queryKey: ['sg-auth-status'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<{ rootInitialized: boolean }>('/auth/status');
+      return data;
+    },
+    staleTime: 10_000,
+  });
+}
+
+export function useLoginEmail() {
+  return useMutation<
+    { token: string; user: AuthUserDto },
+    ApiErrorNormalized,
+    { email: string; password: string; previewSlug?: string; previewToken?: string }
+  >({
+    mutationFn: async (payload) => {
+      const { data } = await apiClient.post('/auth/login', payload);
+      return data;
+    },
+  });
+}
+
+export function useRegisterEmail() {
+  return useMutation<
+    { token: string; user: AuthUserDto },
+    ApiErrorNormalized,
+    { email: string; password: string; fullName: string; previewSlug?: string; previewToken?: string }
+  >({
+    mutationFn: async (payload) => {
+      const { data } = await apiClient.post('/auth/register', payload);
+      return data;
+    },
+  });
+}
+
+export function useBootstrapRoot() {
+  return useMutation<
+    { token: string; user: AuthUserDto },
+    ApiErrorNormalized,
+    { email: string; password: string; fullName: string }
+  >({
+    mutationFn: async (payload) => {
+      const { data } = await apiClient.post('/auth/bootstrap-root', payload);
       return data;
     },
   });

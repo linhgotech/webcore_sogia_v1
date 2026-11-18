@@ -27,12 +27,21 @@ export interface DiscoveredInternalLink {
   label: string;
 }
 
+export interface BrandPalette {
+  primaryColor: string;
+  secondaryColor: string;
+  backgroundTint: string;
+  contrastText: '#FFFFFF' | '#0F172A';
+  source: 'META_THEME_COLOR' | 'CSS_CUSTOM_PROP' | 'EXTRACTED_CSS' | 'BRAND_FALLBACK';
+}
+
 export interface StructuredSiteContent {
   domain: string;
   originUrl: string;
   brandName: string;
   logoUrl: string | null;
   faviconUrl: string | null;
+  brandPalette: BrandPalette;
   pageTitle: string;
   metaDescription: string;
   canonicalUrl: string;
@@ -96,6 +105,143 @@ function resolveAbsoluteUrl(raw: string | undefined | null, baseUrl: string): st
   } catch {
     return null;
   }
+}
+
+function normalizeHex(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().toUpperCase();
+  if (/^#[0-9A-F]{6}$/.test(cleaned)) return cleaned;
+  if (/^#[0-9A-F]{3}$/.test(cleaned)) {
+    return `#${cleaned[1]}${cleaned[1]}${cleaned[2]}${cleaned[2]}${cleaned[3]}${cleaned[3]}`;
+  }
+  const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(raw.trim());
+  if (rgbMatch) {
+    const clampByte = (v: string) => Math.max(0, Math.min(255, Number(v)));
+    const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
+    return `#${toHex(clampByte(rgbMatch[1]))}${toHex(clampByte(rgbMatch[2]))}${toHex(clampByte(rgbMatch[3]))}`;
+  }
+  return null;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function colorChromaAndLum(hex: string): { chroma: number; lum: number; hue: number } {
+  const [r, g, b] = hexToRgb(hex);
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const chroma = maxC - minC;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+  let hue = 0;
+  if (chroma > 0) {
+    if (maxC === r) hue = ((g - b) / chroma) % 6;
+    else if (maxC === g) hue = (b - r) / chroma + 2;
+    else hue = (r - g) / chroma + 4;
+    hue = Math.round(hue * 60);
+    if (hue < 0) hue += 360;
+  }
+  return { chroma, lum, hue };
+}
+
+function isBrandChromaticHex(hex: string): boolean {
+  const { chroma, lum } = colorChromaAndLum(hex);
+  return chroma >= 26 && lum >= 0.08 && lum <= 0.88;
+}
+
+function blendWithWhite(hex: string, whiteRatio = 0.94): string {
+  const [r, g, b] = hexToRgb(hex);
+  const mix = (c: number) => Math.round(c * (1 - whiteRatio) + 255 * whiteRatio);
+  const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
+  return `#${toHex(mix(r))}${toHex(mix(g))}${toHex(mix(b))}`;
+}
+
+function contrastTextForHex(hex: string): '#FFFFFF' | '#0F172A' {
+  const [r, g, b] = hexToRgb(hex);
+  const srgb = [r, g, b].map((c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  });
+  const luminance = 0.2126 * srgb[0] + 0.7152 * srgb[1] + 0.0722 * srgb[2];
+  return luminance > 0.45 ? '#0F172A' : '#FFFFFF';
+}
+
+export function extractBrandPalette(
+  $: cheerio.CheerioAPI,
+  rawHtml: string,
+  domain: string
+): BrandPalette {
+  const colorScores = new Map<string, number>();
+  let explicitSource: BrandPalette['source'] = 'BRAND_FALLBACK';
+
+  const recordColor = (candidate: string | undefined | null, weight: number, src?: BrandPalette['source']) => {
+    const hex = normalizeHex(candidate);
+    if (!hex || !isBrandChromaticHex(hex)) return;
+    colorScores.set(hex, (colorScores.get(hex) ?? 0) + weight);
+    if (src && explicitSource === 'BRAND_FALLBACK') explicitSource = src;
+  };
+
+  // 1. Highest priority: explicit HTML meta theme-color
+  recordColor($('meta[name="theme-color"]').attr('content'), 50, 'META_THEME_COLOR');
+  recordColor($('meta[name="msapplication-TileColor"]').attr('content'), 35, 'META_THEME_COLOR');
+
+  // 2. CSS Custom properties for brand/primary/accent
+  const styleText = $('style').text();
+  const combinedStyles = `${styleText}\n${rawHtml.slice(0, 120_000)}`;
+  const varRegex = /--(?:[a-z0-9-]*?(?:primary|brand|main|theme|accent|secondary)[a-z0-9-]*)\s*:\s*(#[0-9a-fA-F]{3,6}|rgba?\([^)]+\))/gi;
+  for (const m of combinedStyles.matchAll(varRegex)) {
+    recordColor(m[1], 24, 'CSS_CUSTOM_PROP');
+  }
+
+  // 3. Header/Nav/Button inline attributes
+  $('header, nav, .navbar, .btn-primary, a[class*="btn" i], button').each((_, el) => {
+    const inline = $(el).attr('style') ?? '';
+    for (const m of inline.matchAll(/(#[0-9a-fA-F]{3,6}|rgba?\([^)]+\))/gi)) {
+      recordColor(m[1], 12, 'EXTRACTED_CSS');
+    }
+  });
+
+  // 4. General stylesheet hex frequency scan
+  for (const m of styleText.slice(0, 80_000).matchAll(/#[0-9a-fA-F]{6}\b/g)) {
+    recordColor(m[0], 2, 'EXTRACTED_CSS');
+  }
+
+  const ranked = [...colorScores.entries()].sort((a, b) => b[1] - a[1]).map(([hex]) => hex);
+  if (ranked.length === 0) {
+    // Deterministic harmonious brand color from domain hash as last fallback
+    let hash = 0;
+    for (let i = 0; i < domain.length; i++) hash = (hash * 31 + domain.charCodeAt(i)) >>> 0;
+    const curatedPrimary = ['#0F4C81', '#0D6E6E', '#1E3A8A', '#7C2D12', '#065F46'][hash % 5];
+    return {
+      primaryColor: curatedPrimary,
+      secondaryColor: '#F59E0B',
+      backgroundTint: blendWithWhite(curatedPrimary, 0.94),
+      contrastText: '#FFFFFF',
+      source: 'BRAND_FALLBACK',
+    };
+  }
+
+  const primaryColor = ranked[0];
+  const primaryHue = colorChromaAndLum(primaryColor).hue;
+  const distinctSecondary = ranked.find((hex) => {
+    if (hex === primaryColor) return false;
+    const hueDiff = Math.abs(colorChromaAndLum(hex).hue - primaryHue);
+    return Math.min(hueDiff, 360 - hueDiff) >= 32;
+  });
+
+  return {
+    primaryColor,
+    secondaryColor: distinctSecondary ?? '#F59E0B',
+    backgroundTint: blendWithWhite(primaryColor, 0.94),
+    contrastText: contrastTextForHex(primaryColor),
+    source: explicitSource === 'BRAND_FALLBACK' ? 'EXTRACTED_CSS' : explicitSource,
+  };
 }
 
 function extractImageUrl($el: cheerio.Cheerio<any>, baseUrl: string): string | null {
@@ -371,12 +517,15 @@ export function extractStructuredSiteContent(
     }
   });
 
+  const brandPalette = extractBrandPalette($, rawHtml, domain);
+
   return {
     domain,
     originUrl,
     brandName,
     logoUrl,
     faviconUrl,
+    brandPalette,
     pageTitle,
     metaDescription,
     canonicalUrl,

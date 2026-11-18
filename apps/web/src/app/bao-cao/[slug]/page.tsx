@@ -9,11 +9,11 @@ const DigitalHealthReportClient = dynamic(
   {
     loading: () => (
       <div className="mx-auto max-w-6xl space-y-6 p-6" aria-busy="true" aria-label="Đang tải báo cáo">
-        <div className="h-32 animate-pulse rounded-2xl bg-slate-200" />
+        <div className="sg-neu-card h-32 animate-pulse rounded-3xl" />
         <div className="grid gap-4 md:grid-cols-3">
-          <div className="h-28 animate-pulse rounded-xl bg-slate-200" />
-          <div className="h-28 animate-pulse rounded-xl bg-slate-200" />
-          <div className="h-28 animate-pulse rounded-xl bg-slate-200" />
+          <div className="sg-neu-card-sm h-28 animate-pulse rounded-2xl" />
+          <div className="sg-neu-card-sm h-28 animate-pulse rounded-2xl" />
+          <div className="sg-neu-card-sm h-28 animate-pulse rounded-2xl" />
         </div>
       </div>
     ),
@@ -47,14 +47,14 @@ export async function generateMetadata({
 
   if (!report) {
     return {
-      title: 'Báo cáo Sức khỏe Số | SG-Shield',
+      title: 'Báo cáo Sức khỏe Số | SO GIÁ',
       robots: { index: false, follow: false },
     };
   }
 
   const canonical = `${PUBLIC_BASE_URL}/bao-cao/${report.publicSlug}`;
-  const title = `Báo cáo Sức khỏe Số & Bảo mật WAF cho ${report.domain} | SG-Shield`;
-  const description = `Điểm An ninh ${report.securityScore}/100, Trải nghiệm UX ${report.uxScore}/100, SEO ${report.seoScore}/100. Xem giải pháp nâng cấp giao diện qua Reverse Proxy giữ nguyên 100% URL cũ.`;
+  const title = `Báo cáo Sức khỏe Số & Bảo mật WAF cho ${report.domain} | SO GIÁ`;
+  const description = `Điểm An ninh ${report.securityScore}/100, Trải nghiệm UX ${report.uxScore}/100, SEO ${report.seoScore}/100.`;
 
   return {
     title,
@@ -69,7 +69,7 @@ export async function generateMetadata({
       url: canonical,
       type: 'article',
       locale: 'vi_VN',
-      siteName: 'SG-Shield & Experience Platform',
+      siteName: 'SO GIÁ',
     },
   };
 }
@@ -83,40 +83,35 @@ export default async function DigitalHealthReportPage({
   const initialReport = await fetchReportServer(slug);
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className="sg-neu-page min-h-screen">
       <SiteHeader />
       <main>
-      {initialReport?.jsonLd && (
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(initialReport.jsonLd) }}
-        />
-      )}
+        {initialReport?.jsonLd && (
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{ __html: JSON.stringify(initialReport.jsonLd) }}
+          />
+        )}
 
-      <nav
-        aria-label="Breadcrumb"
-        className="border-b border-slate-200 bg-white px-6 py-3 text-sm text-slate-600"
-      >
-        <ol className="mx-auto flex max-w-6xl items-center gap-2">
-          <li>
-            <Link href="/" className="hover:text-[#0A1628]">
-              Trang chủ
-            </Link>
-          </li>
-          <li aria-hidden="true">/</li>
-          <li>
-            <Link href="/bao-cao" className="hover:text-[#0A1628]">
-              Báo cáo Sức khỏe Số
-            </Link>
-          </li>
-          <li aria-hidden="true">/</li>
-          <li className="font-medium text-[#0A1628]">
-            {initialReport?.domain ?? slug}
-          </li>
-        </ol>
-      </nav>
+        <nav aria-label="Breadcrumb" className="px-6 pt-5 text-xs font-bold text-slate-500">
+          <ol className="mx-auto flex max-w-6xl items-center gap-2">
+            <li>
+              <Link href="/" className="hover:text-amber-700">
+                Trang chủ
+              </Link>
+            </li>
+            <li aria-hidden="true">/</li>
+            <li>
+              <Link href="/bao-cao" className="hover:text-amber-700">
+                Báo cáo Sức khỏe Số
+              </Link>
+            </li>
+            <li aria-hidden="true">/</li>
+            <li className="text-slate-900">{initialReport?.domain ?? slug}</li>
+          </ol>
+        </nav>
 
-      <DigitalHealthReportClient slug={slug} initialData={initialReport ?? undefined} />
+        <DigitalHealthReportClient slug={slug} initialData={initialReport ?? undefined} />
       </main>
     </div>
   );

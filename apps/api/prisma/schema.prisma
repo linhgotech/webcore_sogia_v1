@@ -205,6 +205,7 @@ model SgUser {
 
   organization   SgOrganization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   assignedLeads  SgLead[]
+  favorites      SgUserFavorite[]
 
   @@index([organizationId, role])
   @@map("sg_users")
@@ -342,6 +343,7 @@ model SgPreviewSandbox {
   audit                   SgSecurityAudit  @relation(fields: [auditId], references: [id], onDelete: Cascade)
   leads                   SgLead[]
   chatSessions            SgChatSession[]
+  favorites               SgUserFavorite[]
 
   @@index([status, expiresAt])
   @@map("sg_preview_sandboxes")
@@ -598,4 +600,21 @@ model SgProspectFishpond {
   @@index([status, opportunityScore(sort: Desc)])
   @@index([industryVertical])
   @@map("sg_prospect_fishpond")
+}
+
+model SgUserFavorite {
+  id                   String           @id @default(uuid()) @db.Uuid
+  userId               String           @map("user_id") @db.Uuid
+  sandboxId            String           @map("sandbox_id") @db.Uuid
+  templateKey          String           @map("template_key") @db.VarChar(80)
+  customLabel          String?          @map("custom_label") @db.VarChar(120)
+  brandPaletteSnapshot Json             @default("{}") @map("brand_palette_snapshot")
+  createdAt            DateTime         @default(now()) @map("created_at")
+
+  user                 SgUser           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sandbox              SgPreviewSandbox @relation(fields: [sandboxId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, sandboxId, templateKey])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("sg_user_favorites")
 }

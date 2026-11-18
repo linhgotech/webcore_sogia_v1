@@ -80,8 +80,46 @@ export const ExtractionSelectorsSchema = z.object({
   metaDescription: z.string().min(1).max(120).default('meta[name="description"]'),
 });
 
+export const RegisterEmailSchema = z.object({
+  email: z.string().trim().toLowerCase().email('Email không hợp lệ.'),
+  password: z.string().min(8, 'Mật khẩu tối thiểu 8 ký tự.').max(128),
+  fullName: z.string().trim().min(2, 'Họ tên tối thiểu 2 ký tự.').max(150),
+  previewSlug: z.string().trim().min(3).max(180).optional(),
+  previewToken: z.string().trim().min(16).max(128).optional(),
+});
+
+export const LoginEmailSchema = z.object({
+  email: z.string().trim().toLowerCase().email('Email không hợp lệ.'),
+  password: z.string().min(1, 'Vui lòng nhập mật khẩu.').max(128),
+  previewSlug: z.string().trim().min(3).max(180).optional(),
+  previewToken: z.string().trim().min(16).max(128).optional(),
+});
+
+export const BootstrapRootSchema = z.object({
+  email: z.string().trim().toLowerCase().email('Email Root Admin không hợp lệ.'),
+  password: z.string().min(10, 'Mật khẩu Root Admin tối thiểu 10 ký tự.').max(128),
+  fullName: z.string().trim().min(2).max(150).default('Root Admin SO GIÁ'),
+});
+
+export const BindSandboxSchema = z.object({
+  previewSlug: z.string().trim().min(3).max(180),
+  previewToken: z.string().trim().min(16).max(128),
+});
+
+export const AddFavoriteSchema = z.object({
+  sandboxSlug: z.string().trim().min(3).max(180),
+  templateKey: z.string().regex(/^[a-z0-9-]{3,80}$/),
+  customLabel: z.string().trim().min(1).max(120).optional(),
+  previewToken: z.string().trim().min(16).max(128).optional(),
+});
+
 export type ScanDomainInput = z.infer<typeof ScanDomainSchema>;
 export type CreateSandboxInput = z.infer<typeof CreateSandboxSchema>;
 export type SandboxEventInput = z.infer<typeof SandboxEventSchema>;
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
 export type ExtractionSelectors = z.infer<typeof ExtractionSelectorsSchema>;
+export type RegisterEmailInput = z.infer<typeof RegisterEmailSchema>;
+export type LoginEmailInput = z.infer<typeof LoginEmailSchema>;
+export type BootstrapRootInput = z.infer<typeof BootstrapRootSchema>;
+export type BindSandboxInput = z.infer<typeof BindSandboxSchema>;
+export type AddFavoriteInput = z.infer<typeof AddFavoriteSchema>;

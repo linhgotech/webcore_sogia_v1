@@ -5,7 +5,12 @@ import type { CacheClient } from '../../common/redis-client';
 import { assertSafePublicOrigin } from '../../common/ssrf-guard';
 import type { CreateSandboxInput, SandboxEventInput } from '../../common/validation';
 import { extractStructuredSiteContent } from '../proxy/dom-extractor';
-import { renderLuxuryIndustryHtml } from '../proxy/industry-templates';
+import {
+  STORY_THEMES,
+  isFreeStoryTheme,
+  renderLuxuryIndustryHtml,
+  resolveEffectiveBrandPalette,
+} from '../proxy/industry-templates';
 
 export interface ScoringSignals {
   securitySeverityScore: number;
@@ -101,12 +106,31 @@ export class SandboxLeadService {
     };
   }
 
+  async findLatestSandboxSlugForOrganization(organizationId: string): Promise<string | null> {
+    const sandbox = await this.prisma.sgPreviewSandbox.findFirst({
+      where: {
+        status: 'ACTIVE',
+        expiresAt: { gt: new Date() },
+        targetDomain: { organizationId },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { previewSlug: true },
+    });
+    return sandbox?.previewSlug ?? null;
+  }
+
   async getValidatedSandbox(
     previewSlug: string,
     rawToken: string,
-    opts?: { path?: string; templateKey?: string }
+    opts?: {
+      path?: string;
+      templateKey?: string;
+      allowOwnerSessionOrgId?: string;
+      isAdminAuthorized?: boolean;
+      isEmailAuthenticated?: boolean;
+    }
   ) {
-    const tokenHash = this.sha256(rawToken);
+    const tokenHash = rawToken ? this.sha256(rawToken) : '';
     const sandbox = await this.prisma.sgPreviewSandbox.findUnique({
       where: { previewSlug },
       include: {
@@ -128,7 +152,16 @@ export class SandboxLeadService {
       },
     });
 
-    if (!sandbox || sandbox.accessTokenHash !== tokenHash) {
+    if (!sandbox) {
+      return { authorized: false as const, reason: 'INVALID_TOKEN' };
+    }
+
+    const tokenAuthorized = Boolean(tokenHash) && sandbox.accessTokenHash === tokenHash;
+    const orgOwnerAuthorized =
+      Boolean(opts?.allowOwnerSessionOrgId) &&
+      sandbox.targetDomain.organizationId === opts?.allowOwnerSessionOrgId;
+
+    if (!tokenAuthorized && !orgOwnerAuthorized && !opts?.isAdminAuthorized) {
       return { authorized: false as const, reason: 'INVALID_TOKEN' };
     }
 
@@ -136,7 +169,15 @@ export class SandboxLeadService {
       return { authorized: false as const, reason: 'SANDBOX_EXPIRED' };
     }
 
-    const activeTemplateKey = opts?.templateKey || sandbox.templateKey;
+    const unlockedLibrary = Boolean(opts?.isEmailAuthenticated);
+    const requestedTemplate = opts?.templateKey || sandbox.templateKey;
+    const activeTemplateKey =
+      unlockedLibrary || isFreeStoryTheme(requestedTemplate)
+        ? requestedTemplate
+        : isFreeStoryTheme(sandbox.templateKey)
+          ? sandbox.templateKey
+          : 'modern-corporate-v1';
+
     const requestedPath = opts?.path || '/';
     const matchedPage =
       sandbox.audit.crawledPages.find((p) => p.path === requestedPath) ??
@@ -158,11 +199,17 @@ export class SandboxLeadService {
           sandbox.targetDomain.canonicalOriginUrl
         ) as unknown as Record<string, unknown>;
       } catch {
+        const fallbackPalette = resolveEffectiveBrandPalette(
+          null,
+          sandbox.themeTokens as Record<string, unknown>
+        );
         structuredContent = {
           domain: sandbox.targetDomain.domain,
           originUrl: sandbox.targetDomain.canonicalOriginUrl,
           brandName: sandbox.targetDomain.domain,
           logoUrl: null,
+          faviconUrl: null,
+          brandPalette: fallbackPalette,
           pageTitle: sandbox.targetDomain.domain,
           metaDescription: sandbox.audit.executiveSummary,
           canonicalUrl: sandbox.targetDomain.canonicalOriginUrl,
@@ -182,6 +229,15 @@ export class SandboxLeadService {
         };
       }
     }
+
+    const effectivePalette = resolveEffectiveBrandPalette(
+      structuredContent as Record<string, never>,
+      sandbox.themeTokens as Record<string, unknown>
+    );
+    structuredContent = {
+      ...structuredContent,
+      brandPalette: effectivePalette,
+    };
 
     let rawTransformed =
       opts?.templateKey || opts?.path
@@ -208,6 +264,16 @@ export class SandboxLeadService {
         originUrl: sandbox.targetDomain.canonicalOriginUrl,
         industryVertical: sandbox.targetDomain.industryVertical,
         templateKey: activeTemplateKey,
+        unlockedLibrary,
+        availableThemes: STORY_THEMES.map((t) => ({
+          key: t.key,
+          name: t.name,
+          storyTitle: t.storyTitle,
+          description: t.description,
+          tier: t.tier,
+          locked: t.tier === 'EMAIL_UNLOCKED' && !unlockedLibrary,
+        })),
+        brandPalette: effectivePalette,
         themeTokens: sandbox.themeTokens,
         disableMutations: sandbox.disableMutations,
         expiresAt: sandbox.expiresAt.toISOString(),

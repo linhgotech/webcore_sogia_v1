@@ -377,8 +377,8 @@ export class PassiveEasmService {
       templateKey: recommendedTemplateId,
       ttlHours: 168,
       themeTokens: {
-        primaryColor: '#0A1628',
-        accentColor: '#10B981',
+        primaryColor: homeStructured.brandPalette.primaryColor,
+        accentColor: homeStructured.brandPalette.secondaryColor,
         brandName: homeStructured.brandName.slice(0, 80) || params.domain,
       },
     });

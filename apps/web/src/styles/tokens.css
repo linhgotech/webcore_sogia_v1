@@ -1,28 +1,22 @@
 :root {
-  /* Brand & Trust Palette */
-  --sg-navy-950: #0A1628;
-  --sg-navy-900: #112240;
-  --sg-navy-700: #1E3A5F;
-  --sg-emerald-500: #10B981;
-  --sg-emerald-600: #059669;
-  --sg-amber-500: #F59E0B;
-  --sg-red-500: #EF4444;
+  /* SO GIA Glossy Light Soft-UI / Neumorphism Design System */
+  --sg-neu-bg: #E9EEF5;
+  --sg-neu-bg-alt: #EFF3F9;
+  --sg-neu-surface: #EDF1F7;
+  --sg-neu-surface-bright: #F4F7FC;
+  --sg-neu-surface-deep: #E2E8F0;
+  --sg-neu-shadow-dark: rgba(163, 177, 198, 0.48);
+  --sg-neu-shadow-light: rgba(255, 255, 255, 0.94);
 
-  /* Neutrals */
-  --sg-surface: #F8FAFC;
-  --sg-card: #FFFFFF;
-  --sg-text-primary: #0F172A;
-  --sg-text-secondary: #475569;
-  --sg-border: #E2E8F0;
+  /* Ink & Typography */
+  --sg-ink: #1E293B;
+  --sg-ink-strong: #0F172A;
+  --sg-ink-muted: #64748B;
 
-  /* Typography */
-  --sg-font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
-  --sg-font-sans: 'Inter', system-ui, sans-serif;
-  --sg-font-mono: 'JetBrains Mono', monospace;
-
-  /* Radius & Elevation */
-  --sg-radius-md: 10px;
-  --sg-radius-lg: 16px;
-  --sg-shadow-card: 0 4px 20px rgba(10, 22, 40, 0.06);
-  --sg-shadow-float: 0 16px 40px rgba(10, 22, 40, 0.24);
+  /* Glossy Amber-Gold & Royal Shield Accents */
+  --sg-gold-bright: #FFC72C;
+  --sg-gold-primary: #F59E0B;
+  --sg-gold-deep: #D97706;
+  --sg-emerald: #059669;
+  --sg-danger: #DC2626;
 }

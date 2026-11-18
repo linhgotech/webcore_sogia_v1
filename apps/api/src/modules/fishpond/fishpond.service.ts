@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import type { PrismaClient, SgIndustryVertical } from '@prisma/client';
+import { buildPaginationMeta, type AllowedPageSize } from '../../common/pagination';
 import { assertSafePublicOrigin, isPrivateOrReservedIp } from '../../common/ssrf-guard';
 import type { PassiveEasmService } from '../easm/passive-easm.service';
 
@@ -50,23 +51,39 @@ export class FishpondService {
   async listFishpond(params: {
     status?: string;
     industryVertical?: SgIndustryVertical;
+    page?: number;
+    limit?: AllowedPageSize;
   }) {
+    const where = {
+      status: params.status && params.status !== 'ALL' ? params.status : undefined,
+      industryVertical: params.industryVertical,
+    };
+
+    const page = params.page ?? 1;
+    const limit: AllowedPageSize = params.limit ?? 10;
+
+    const [totalAll, suggestedAll, scannedDeepAll, totalFiltered] = await Promise.all([
+      this.prisma.sgProspectFishpond.count(),
+      this.prisma.sgProspectFishpond.count({ where: { status: 'SUGGESTED' } }),
+      this.prisma.sgProspectFishpond.count({ where: { status: 'SCANNED_DEEP' } }),
+      this.prisma.sgProspectFishpond.count({ where }),
+    ]);
+
+    const pagination = buildPaginationMeta(page, limit, totalFiltered);
     const items = await this.prisma.sgProspectFishpond.findMany({
-      where: {
-        status: params.status && params.status !== 'ALL' ? params.status : undefined,
-        industryVertical: params.industryVertical,
-      },
+      where,
       orderBy: [{ opportunityScore: 'desc' }, { updatedAt: 'desc' }],
-      take: 60,
+      skip: (pagination.page - 1) * pagination.limit,
+      take: pagination.limit,
     });
 
     const summary = {
-      total: items.length,
-      suggested: items.filter((i) => i.status === 'SUGGESTED').length,
-      scannedDeep: items.filter((i) => i.status === 'SCANNED_DEEP').length,
+      total: totalAll,
+      suggested: suggestedAll,
+      scannedDeep: scannedDeepAll,
     };
 
-    return { summary, items };
+    return { summary, pagination, items };
   }
 
   async suggestProspectsByVertical(vertical: SgIndustryVertical) {
