@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery } from '@tanstack/react-query';
 import apiClient, {
+  type AdminTemplatesListDto,
   type AllowedPageSize,
   type ApiErrorNormalized,
   type AuthUserDto,
@@ -9,9 +10,19 @@ import apiClient, {
   type DigitalHealthReportDto,
   type FavoritesListDto,
   type FishpondListDto,
+  type IndustryVerticalDto,
   type PreviewSandboxDto,
+  type PublicSyncProjectDto,
+  type PublishedTemplatesListDto,
   type ReportsListDto,
   type ScanDiagnosisDto,
+  type SyncProjectStatusDto,
+  type SyncProjectsListDto,
+  type SyncRequestDto,
+  type SyncRequestStatusDto,
+  type SyncRequestsListDto,
+  type TemplateStatusDto,
+  type UiTemplateDto,
   type UserFavoriteDto,
 } from '../lib/api-client';
 
@@ -334,6 +345,272 @@ export function useBootstrapRoot() {
   >({
     mutationFn: async (payload) => {
       const { data } = await apiClient.post('/auth/bootstrap-root', payload);
+      return data;
+    },
+  });
+}
+
+// --- Workflow 2: Curated Template Factory Hooks ---
+
+export function usePublishedTemplates(params: {
+  industryCategory?: IndustryVerticalDto | 'ALL';
+  page: number;
+  limit: AllowedPageSize;
+}) {
+  return useQuery<PublishedTemplatesListDto, ApiErrorNormalized>({
+    queryKey: ['sg-templates-published', params.industryCategory ?? 'ALL', params.page, params.limit],
+    queryFn: async () => {
+      const { data } = await apiClient.get<PublishedTemplatesListDto>('/templates/published', {
+        params: {
+          industryCategory:
+            params.industryCategory && params.industryCategory !== 'ALL'
+              ? params.industryCategory
+              : undefined,
+          page: params.page,
+          limit: params.limit,
+        },
+      });
+      return data;
+    },
+    staleTime: 20_000,
+  });
+}
+
+export function useAdminTemplates(params: {
+  status?: TemplateStatusDto | 'ALL';
+  industryCategory?: IndustryVerticalDto | 'ALL';
+  page: number;
+  limit: AllowedPageSize;
+  enabled?: boolean;
+}) {
+  return useQuery<AdminTemplatesListDto, ApiErrorNormalized>({
+    queryKey: [
+      'sg-templates-admin',
+      params.status ?? 'ALL',
+      params.industryCategory ?? 'ALL',
+      params.page,
+      params.limit,
+    ],
+    queryFn: async () => {
+      const { data } = await apiClient.get<AdminTemplatesListDto>('/templates', {
+        params: {
+          status: params.status && params.status !== 'ALL' ? params.status : undefined,
+          industryCategory:
+            params.industryCategory && params.industryCategory !== 'ALL'
+              ? params.industryCategory
+              : undefined,
+          page: params.page,
+          limit: params.limit,
+        },
+      });
+      return data;
+    },
+    enabled: params.enabled ?? true,
+    staleTime: 10_000,
+    retry: false,
+  });
+}
+
+export function useGenerateDraftTemplate() {
+  return useMutation<
+    UiTemplateDto,
+    ApiErrorNormalized,
+    {
+      industryCategory: IndustryVerticalDto;
+      name: string;
+      storyTitle?: string;
+      description: string;
+      layoutMode: string;
+      tier?: 'FREE' | 'EMAIL_UNLOCKED';
+      designBrief?: string;
+      code?: string;
+    }
+  >({
+    mutationFn: async (payload) => {
+      const { data } = await apiClient.post<UiTemplateDto>('/templates/generate', payload);
+      return data;
+    },
+  });
+}
+
+export function useUpdateTemplate() {
+  return useMutation<
+    UiTemplateDto,
+    ApiErrorNormalized,
+    {
+      id: string;
+      status?: TemplateStatusDto;
+      name?: string;
+      storyTitle?: string;
+      description?: string;
+      layoutMode?: string;
+      tier?: 'FREE' | 'EMAIL_UNLOCKED';
+    }
+  >({
+    mutationFn: async ({ id, ...body }) => {
+      const { data } = await apiClient.patch<UiTemplateDto>(`/templates/${id}`, body);
+      return data;
+    },
+  });
+}
+
+export function useDeleteTemplate() {
+  return useMutation<{ deleted: boolean }, ApiErrorNormalized, string>({
+    mutationFn: async (id) => {
+      const { data } = await apiClient.delete(`/templates/${id}`);
+      return data;
+    },
+  });
+}
+
+// --- Workflow 1: Outbound Deterministic Sync Projects (/p/SG-XXXXXX) ---
+
+export function useCreateSyncProject() {
+  return useMutation<
+    {
+      id: string;
+      uniqueCode: string;
+      targetDomain: string;
+      previewUrl: string;
+      status: SyncProjectStatusDto;
+      template: { id: string; code: string; name: string; layoutMode: string };
+      securitySummary: {
+        publicSlug: string;
+        securityScore: number;
+        uxScore: number;
+        seoScore: number;
+        overallRiskLevel: string;
+      } | null;
+      extractedStats: {
+        menusCount: number;
+        productsServicesCount: number;
+        articlesCount: number;
+        urlMappingsCount: number;
+        hasLogo: boolean;
+        hasTaxId: boolean;
+      };
+    },
+    ApiErrorNormalized,
+    { domain: string; industryVertical: IndustryVerticalDto; templateId?: string }
+  >({
+    mutationFn: async (payload) => {
+      const { data } = await apiClient.post('/sync-projects', payload);
+      return data;
+    },
+  });
+}
+
+export function useAdminSyncProjects(params: {
+  status?: SyncProjectStatusDto | 'ALL';
+  page: number;
+  limit: AllowedPageSize;
+  enabled?: boolean;
+}) {
+  return useQuery<SyncProjectsListDto, ApiErrorNormalized>({
+    queryKey: ['sg-sync-projects', params.status ?? 'ALL', params.page, params.limit],
+    queryFn: async () => {
+      const { data } = await apiClient.get<SyncProjectsListDto>('/sync-projects', {
+        params: {
+          status: params.status && params.status !== 'ALL' ? params.status : undefined,
+          page: params.page,
+          limit: params.limit,
+        },
+      });
+      return data;
+    },
+    enabled: params.enabled ?? true,
+    staleTime: 10_000,
+    retry: false,
+  });
+}
+
+export function useUpdateSyncProject() {
+  return useMutation<
+    unknown,
+    ApiErrorNormalized,
+    { id: string; templateId?: string; status?: SyncProjectStatusDto }
+  >({
+    mutationFn: async ({ id, ...body }) => {
+      const { data } = await apiClient.patch(`/sync-projects/${id}`, body);
+      return data;
+    },
+  });
+}
+
+export function usePublicSyncProject(uniqueCode: string) {
+  return useQuery<PublicSyncProjectDto, ApiErrorNormalized>({
+    queryKey: ['sg-public-project', uniqueCode],
+    queryFn: async () => {
+      const { data } = await apiClient.get<PublicSyncProjectDto>(`/p/${encodeURIComponent(uniqueCode)}`);
+      return data;
+    },
+    enabled: Boolean(uniqueCode),
+    retry: false,
+  });
+}
+
+// --- Workflow 3: Inbound Self-Service Sync Requests ---
+
+export function useCreateSyncRequest() {
+  return useMutation<
+    SyncRequestDto,
+    ApiErrorNormalized,
+    { customerDomain: string; selectedTemplateId: string; customerPhone?: string; note?: string }
+  >({
+    mutationFn: async (payload) => {
+      const { data } = await apiClient.post<SyncRequestDto>('/sync-requests', payload);
+      return data;
+    },
+  });
+}
+
+export function useMySyncRequests(params: {
+  page: number;
+  limit: AllowedPageSize;
+  enabled?: boolean;
+}) {
+  return useQuery<SyncRequestsListDto, ApiErrorNormalized>({
+    queryKey: ['sg-my-sync-requests', params.page, params.limit],
+    queryFn: async () => {
+      const { data } = await apiClient.get<SyncRequestsListDto>('/sync-requests/mine', {
+        params: { page: params.page, limit: params.limit },
+      });
+      return data;
+    },
+    enabled: params.enabled ?? false,
+    refetchInterval: 8000,
+    retry: false,
+  });
+}
+
+export function useAdminSyncRequests(params: {
+  status?: SyncRequestStatusDto | 'ALL';
+  page: number;
+  limit: AllowedPageSize;
+  enabled?: boolean;
+}) {
+  return useQuery<SyncRequestsListDto, ApiErrorNormalized>({
+    queryKey: ['sg-admin-sync-requests', params.status ?? 'ALL', params.page, params.limit],
+    queryFn: async () => {
+      const { data } = await apiClient.get<SyncRequestsListDto>('/sync-requests', {
+        params: {
+          status: params.status && params.status !== 'ALL' ? params.status : undefined,
+          page: params.page,
+          limit: params.limit,
+        },
+      });
+      return data;
+    },
+    enabled: params.enabled ?? true,
+    refetchInterval: 10_000,
+    retry: false,
+  });
+}
+
+export function useProcessSyncRequest() {
+  return useMutation<SyncRequestDto, ApiErrorNormalized, string>({
+    mutationFn: async (requestId) => {
+      const { data } = await apiClient.post<SyncRequestDto>(`/sync-requests/${requestId}/process`);
       return data;
     },
   });

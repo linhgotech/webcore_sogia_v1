@@ -203,16 +203,20 @@ function LoginInner() {
 
           <div>
             <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
-              Email
+              {tab === 'bootstrap' ? 'Email Root Admin' : 'Email hoặc Số điện thoại'}
             </label>
             <div className="sg-neu-inset flex items-center gap-2.5 rounded-2xl px-4 py-3">
               <Mail className="h-4 w-4 text-amber-600" />
               <input
-                type="email"
+                type={tab === 'bootstrap' ? 'email' : 'text'}
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="email@doanhnghiep.vn"
+                placeholder={
+                  tab === 'bootstrap'
+                    ? 'root@sogia.vn'
+                    : 'email@doanhnghiep.vn hoặc 0912345678'
+                }
                 className="w-full bg-transparent text-sm font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none"
               />
             </div>

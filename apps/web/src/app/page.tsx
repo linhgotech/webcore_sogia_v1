@@ -3,666 +3,975 @@
 import React, { useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import {
   Activity,
   ArrowRight,
+  Check,
   CheckCircle2,
+  Copy,
   Crown,
+  ExternalLink,
+  Eye,
+  Factory,
   FileBarChart2,
   Fish,
   Globe,
-  Heart,
-  Layers,
+  KeyRound,
   Loader2,
   Lock,
-  LogIn,
+  Mail,
   Monitor,
-  Palette,
+  Phone,
   Radar,
+  Send,
+  ShieldCheck,
   Smartphone,
   Sparkles,
-  Trash2,
+  User,
+  X,
 } from 'lucide-react';
 import SiteHeader from '../components/SiteHeader';
 import { useActiveSandboxRef, useAuth } from '../components/AuthProvider';
-import ModernPreviewRenderer, { STORY_THEMES_CATALOG } from '../components/ModernPreviewRenderer';
 import PaginationControls from '../components/PaginationControls';
-import type { ActiveSandboxRef, AllowedPageSize } from '../lib/api-client';
+import CuratedTemplateRenderer, {
+  buildSampleIndustryAsset,
+} from '../components/CuratedTemplateRenderer';
+import type {
+  AllowedPageSize,
+  IndustryVerticalDto,
+  UiTemplateDto,
+} from '../lib/api-client';
 import {
-  useAddFavorite,
-  useFavoritesList,
-  useInitiateDomainScan,
-  useMyBoundSandbox,
-  usePreviewSandbox,
-  useRemoveFavorite,
+  useCreateSyncProject,
+  useCreateSyncRequest,
+  useLoginEmail,
+  useMySyncRequests,
+  usePublishedTemplates,
+  useRegisterEmail,
 } from '../hooks/useReportAndSandbox';
 
-const DOMAIN_VALIDATION_REGEX =
-  /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i;
+const DOMAIN_REGEX = /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i;
 
-export default function HomePage() {
-  const router = useRouter();
-  const { user, isLoading: authLoading, isAdmin } = useAuth();
+const INDUSTRY_TABS: ReadonlyArray<{ key: IndustryVerticalDto | 'ALL'; label: string }> = [
+  { key: 'ALL', label: 'Tất cả Ngành' },
+  { key: 'HEALTHCARE', label: 'Y tế / Phòng khám' },
+  { key: 'RETAIL', label: 'Bán lẻ / BĐS' },
+  { key: 'EDUCATION', label: 'Giáo dục' },
+  { key: 'CORPORATE', label: 'Doanh nghiệp' },
+  { key: 'PORTAL', label: 'Cổng Thông tin' },
+];
+
+const MINI_SWATCH_BY_INDUSTRY: Record<IndustryVerticalDto, [string, string]> = {
+  HEALTHCARE: ['#0D6E6E', '#F59E0B'],
+  RETAIL: ['#1E3A8A', '#F59E0B'],
+  EDUCATION: ['#1D4ED8', '#F59E0B'],
+  CORPORATE: ['#0F4C81', '#F59E0B'],
+  PORTAL: ['#0F4C81', '#D97706'],
+};
+
+const PENDING_TEMPLATE_STORAGE_KEY = 'sg_selected_template_id';
+
+export default function HomeShowroomPage() {
+  const { user, isLoading: authLoading, isAdmin, setAuthSession } = useAuth();
   const activeSandboxRef = useActiveSandboxRef();
 
-  if (authLoading) {
-    return (
-      <div className="sg-neu-page min-h-screen">
-        <SiteHeader />
-        <main className="mx-auto flex max-w-5xl items-center justify-center px-6 py-24">
-          <div className="sg-neu-card flex items-center gap-3 rounded-3xl px-8 py-6 text-sm font-semibold text-slate-600">
-            <Loader2 className="h-5 w-5 animate-spin text-amber-600" />
-            Đang tải không gian SO GIÁ...
-          </div>
-        </main>
-      </div>
-    );
-  }
+  // Showroom state
+  const [industryFilter, setIndustryFilter] = useState<IndustryVerticalDto | 'ALL'>('ALL');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState<AllowedPageSize>(10);
 
-  return (
-    <div className="sg-neu-page min-h-screen">
-      <SiteHeader />
-      {isAdmin ? (
-        <AdminScanWorkspace onNavigate={(url) => router.push(url)} />
-      ) : (
-        <ClientBrandThemeStudio
-          userLoggedIn={Boolean(user)}
-          userBoundDomains={user?.boundDomains ?? []}
-          activeSandboxRef={activeSandboxRef}
-        />
-      )}
-    </div>
-  );
-}
-
-function AdminScanWorkspace({ onNavigate }: { onNavigate: (url: string) => void }) {
-  const scanMutation = useInitiateDomainScan();
-
-  const [domainInput, setDomainInput] = useState('');
-  const [vertical, setVertical] = useState<
-    'HEALTHCARE' | 'EDUCATION' | 'RETAIL' | 'CORPORATE' | 'PORTAL'
-  >('CORPORATE');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [scanResult, setScanResult] = useState<{
-    domain: string;
-    reportUrl: string;
-    previewUrl: string;
-    securityScore: number;
-    uxScore: number;
-    seoScore: number;
-    overallRiskLevel: string;
-    findingsCount: number;
-    message: string;
+  // Inbound Auth Gate + Post-Login Domain Sync Modal state
+  const [pendingAction, setPendingAction] = useState<{
+    template: UiTemplateDto;
+    intent: 'APPLY' | 'DEMO';
   } | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authTab, setAuthTab] = useState<'register' | 'login'>('register');
+  const [authIdentifier, setAuthIdentifier] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authFullName, setAuthFullName] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
 
-  const handleQuickScan = (e: React.FormEvent) => {
+  const [applyModalTemplate, setApplyModalTemplate] = useState<UiTemplateDto | null>(null);
+  const [demoModalTemplate, setDemoModalTemplate] = useState<UiTemplateDto | null>(null);
+  const [demoViewport, setDemoViewport] = useState<'DESKTOP' | 'MOBILE'>('DESKTOP');
+
+  // Domain sync request form
+  const [customerDomain, setCustomerDomain] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [syncFormError, setSyncFormError] = useState<string | null>(null);
+  const [syncSubmittedMsg, setSyncSubmittedMsg] = useState<string | null>(null);
+
+  // Customer own sync requests pagination
+  const [myReqPage, setMyReqPage] = useState(1);
+  const [myReqLimit, setMyReqLimit] = useState<AllowedPageSize>(5);
+
+  const publishedQuery = usePublishedTemplates({
+    industryCategory: industryFilter,
+    page,
+    limit,
+  });
+
+  const myRequestsQuery = useMySyncRequests({
+    page: myReqPage,
+    limit: myReqLimit,
+    enabled: Boolean(user && !isAdmin),
+  });
+
+  const loginMutation = useLoginEmail();
+  const registerMutation = useRegisterEmail();
+  const createRequestMutation = useCreateSyncRequest();
+
+  const handleTemplateAction = (template: UiTemplateDto, intent: 'APPLY' | 'DEMO') => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem(PENDING_TEMPLATE_STORAGE_KEY, template.id);
+    }
+
+    if (!user) {
+      setPendingAction({ template, intent });
+      setAuthError(null);
+      setAuthModalOpen(true);
+      return;
+    }
+
+    if (intent === 'DEMO') {
+      setDemoModalTemplate(template);
+      setDemoViewport('DESKTOP');
+      return;
+    }
+
+    setSyncFormError(null);
+    setSyncSubmittedMsg(null);
+    setApplyModalTemplate(template);
+  };
+
+  const handleQuickAuthSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
-    setScanResult(null);
+    setAuthError(null);
 
-    const cleaned = domainInput
+    const onSuccessAuth = (res: { token: string; user: typeof user extends infer U ? NonNullable<U> : never }) => {
+      setAuthSession(res.token, res.user);
+      setAuthModalOpen(false);
+      setAuthPassword('');
+
+      if (pendingAction) {
+        if (pendingAction.intent === 'DEMO') {
+          setDemoModalTemplate(pendingAction.template);
+          setDemoViewport('DESKTOP');
+        } else {
+          setSyncFormError(null);
+          setSyncSubmittedMsg(null);
+          setApplyModalTemplate(pendingAction.template);
+        }
+        setPendingAction(null);
+      }
+    };
+
+    if (authTab === 'register') {
+      registerMutation.mutate(
+        {
+          email: authIdentifier,
+          password: authPassword,
+          fullName: authFullName.trim(),
+        },
+        {
+          onSuccess: onSuccessAuth,
+          onError: (err) => setAuthError(err.message),
+        }
+      );
+      return;
+    }
+
+    loginMutation.mutate(
+      { email: authIdentifier, password: authPassword },
+      {
+        onSuccess: onSuccessAuth,
+        onError: (err) => setAuthError(err.message),
+      }
+    );
+  };
+
+  const handleSubmitSyncRequest = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!applyModalTemplate) return;
+    setSyncFormError(null);
+
+    const cleaned = customerDomain
       .trim()
       .toLowerCase()
       .replace(/^https?:\/\//, '')
       .replace(/\/.*$/, '');
 
-    if (!DOMAIN_VALIDATION_REGEX.test(cleaned)) {
-      setErrorMsg('Tên miền không hợp lệ. Vui lòng nhập dạng example.vn.');
+    if (!DOMAIN_REGEX.test(cleaned)) {
+      setSyncFormError('Tên miền website chưa hợp lệ. Vui lòng nhập dạng doanhnghiep.vn.');
       return;
     }
 
-    scanMutation.mutate(
-      { domain: cleaned, industryVertical: vertical },
+    createRequestMutation.mutate(
       {
-        onSuccess: (res) => {
-          setScanResult({
-            domain: res.domain,
-            reportUrl: res.reportUrl,
-            previewUrl: res.previewUrl,
-            securityScore: res.securityScore,
-            uxScore: res.uxScore,
-            seoScore: res.seoScore,
-            overallRiskLevel: res.overallRiskLevel,
-            findingsCount: res.findingsCount,
-            message: res.message,
-          });
-        },
-        onError: (err) => setErrorMsg(err.message),
-      }
-    );
-  };
-
-  return (
-    <main className="mx-auto max-w-5xl space-y-8 px-6 py-12">
-      {/* Spacious Uncluttered SO GIA Admin Scanner Console */}
-      <section className="sg-neu-card rounded-3xl p-8 sm:p-10">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="sg-neu-card-sm flex h-16 w-16 items-center justify-center rounded-2xl p-1.5">
-              <Image src="/logo-sogia.png" alt="SO GIÁ" width={48} height={48} className="h-12 w-12 object-contain" />
-            </div>
-            <div>
-              <span className="sg-neu-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-extrabold text-amber-800">
-                <Crown className="h-3.5 w-3.5 text-amber-600" />
-                SO GIÁ • QUYỀN QUẢN TRỊ QUÉT DOMAIN
-              </span>
-              <h1 className="mt-2 text-2xl font-black tracking-tight text-slate-900">
-                Chẩn đoán Website &amp; Khởi tạo Sandbox Độc bản
-              </h1>
-            </div>
-          </div>
-        </div>
-
-        <form onSubmit={handleQuickScan} className="mt-8 flex flex-col gap-3 sm:flex-row">
-          <div className="sg-neu-inset flex flex-1 items-center gap-2.5 rounded-2xl px-4 py-3.5">
-            <Globe className="h-5 w-5 text-amber-600" />
-            <input
-              type="text"
-              value={domainInput}
-              onChange={(e) => setDomainInput(e.target.value)}
-              placeholder="Nhập tên miền khách hàng (vd: doanhnghiep.vn)"
-              aria-label="Nhập tên miền cần chẩn đoán"
-              className="w-full bg-transparent text-sm font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none"
-            />
-          </div>
-
-          <select
-            value={vertical}
-            onChange={(e) => setVertical(e.target.value as typeof vertical)}
-            aria-label="Chọn ngành nghề"
-            className="sg-neu-inset cursor-pointer rounded-2xl px-4 py-3.5 text-sm font-semibold text-slate-800 focus:outline-none"
-          >
-            <option value="CORPORATE">Doanh nghiệp SME</option>
-            <option value="HEALTHCARE">Y tế / Phòng khám</option>
-            <option value="RETAIL">Chuỗi bán lẻ / TMĐT</option>
-            <option value="EDUCATION">Giáo dục / Đào tạo</option>
-            <option value="PORTAL">Cổng thông tin</option>
-          </select>
-
-          <button
-            type="submit"
-            disabled={scanMutation.isPending}
-            className="sg-neu-btn-gold inline-flex items-center justify-center gap-2 rounded-2xl px-6 py-3.5 text-sm font-extrabold transition disabled:opacity-60"
-          >
-            {scanMutation.isPending ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Đang quét...
-              </>
-            ) : (
-              <>
-                <Radar className="h-4 w-4" />
-                Quét &amp; Dựng Preview
-                <ArrowRight className="h-4 w-4" />
-              </>
-            )}
-          </button>
-        </form>
-
-        {errorMsg && (
-          <p role="alert" className="mt-3 text-sm font-bold text-red-600">
-            {errorMsg}
-          </p>
-        )}
-
-        {scanResult && (
-          <div className="sg-neu-card-sm mt-6 rounded-2xl p-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2 text-sm font-bold text-emerald-700">
-                  <CheckCircle2 className="h-5 w-5" />
-                  {scanResult.message}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-2 text-xs font-bold text-slate-700">
-                  <span className="sg-neu-pill rounded-xl px-3 py-1">
-                    Security: {scanResult.securityScore}/100
-                  </span>
-                  <span className="sg-neu-pill rounded-xl px-3 py-1">
-                    UX: {scanResult.uxScore}/100
-                  </span>
-                  <span className="sg-neu-pill rounded-xl px-3 py-1">
-                    SEO: {scanResult.seoScore}/100
-                  </span>
-                  <span className="sg-neu-pill rounded-xl px-3 py-1 text-amber-800">
-                    {scanResult.overallRiskLevel} • {scanResult.findingsCount} phát hiện
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={() => onNavigate(scanResult.reportUrl)}
-                  className="sg-neu-btn-soft rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800"
-                >
-                  Xem Báo cáo Từng Page
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate(scanResult.previewUrl)}
-                  className="sg-neu-btn-gold rounded-xl px-4 py-2.5 text-xs font-extrabold"
-                >
-                  Mở Link Sandbox Khách Hàng
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* Spacious Admin Navigation Shortcuts */}
-      <section className="grid gap-5 md:grid-cols-3">
-        <Link href="/ao-ca" className="sg-neu-card rounded-3xl p-6 transition hover:-translate-y-0.5">
-          <Fish className="h-7 w-7 text-amber-600" />
-          <h2 className="mt-3 text-base font-extrabold text-slate-900">Kho Ao Cá Tiềm Năng</h2>
-          <p className="mt-1 text-xs text-slate-600">
-            AI tự gợi ý &amp; lưu tên miền cần nâng cấp để quét sâu 1-click.
-          </p>
-        </Link>
-        <Link href="/bao-cao" className="sg-neu-card rounded-3xl p-6 transition hover:-translate-y-0.5">
-          <FileBarChart2 className="h-7 w-7 text-amber-600" />
-          <h2 className="mt-3 text-base font-extrabold text-slate-900">Kho Báo cáo Sức khỏe</h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Tra cứu lịch sử kiểm định bảo mật, UX &amp; Technical SEO.
-          </p>
-        </Link>
-        <Link href="/quan-tri" className="sg-neu-card rounded-3xl p-6 transition hover:-translate-y-0.5">
-          <Activity className="h-7 w-7 text-amber-600" />
-          <h2 className="mt-3 text-base font-extrabold text-slate-900">Command Center</h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Theo dõi Leads, kích hoạt Reverse Proxy &amp; nhật ký WAF.
-          </p>
-        </Link>
-      </section>
-    </main>
-  );
-}
-
-function ClientBrandThemeStudio({
-  userLoggedIn,
-  userBoundDomains,
-  activeSandboxRef,
-}: {
-  userLoggedIn: boolean;
-  userBoundDomains: string[];
-  activeSandboxRef: ActiveSandboxRef | null;
-}) {
-  const [selectedPath, setSelectedPath] = useState('/');
-  const [selectedTheme, setSelectedTheme] = useState<string | undefined>(undefined);
-  const [viewport, setViewport] = useState<'DESKTOP' | 'MOBILE'>('DESKTOP');
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [favPage, setFavPage] = useState(1);
-  const [favLimit, setFavLimit] = useState<AllowedPageSize>(5);
-
-  const hasLocalSandbox = Boolean(activeSandboxRef?.previewSlug && activeSandboxRef?.token);
-
-  const tokenSandboxQuery = usePreviewSandbox(
-    activeSandboxRef?.previewSlug ?? '',
-    activeSandboxRef?.token ?? '',
-    selectedPath,
-    selectedTheme,
-    false
-  );
-
-  const boundSandboxQuery = useMyBoundSandbox(
-    selectedPath,
-    selectedTheme,
-    userLoggedIn && !hasLocalSandbox && userBoundDomains.length > 0
-  );
-
-  const sandbox = hasLocalSandbox ? tokenSandboxQuery.data : boundSandboxQuery.data;
-  const isLoading = hasLocalSandbox
-    ? tokenSandboxQuery.isLoading
-    : userLoggedIn && userBoundDomains.length > 0
-      ? boundSandboxQuery.isLoading
-      : false;
-
-  const favoritesQuery = useFavoritesList(
-    { sandboxSlug: sandbox?.previewSlug, page: favPage, limit: favLimit },
-    Boolean(userLoggedIn && sandbox?.previewSlug)
-  );
-  const addFavoriteMutation = useAddFavorite();
-  const removeFavoriteMutation = useRemoveFavorite();
-
-  if (isLoading) {
-    return (
-      <main className="mx-auto max-w-5xl px-6 py-20 text-center">
-        <div className="sg-neu-card inline-flex items-center gap-3 rounded-3xl px-8 py-6 text-sm font-semibold text-slate-700">
-          <Loader2 className="h-5 w-5 animate-spin text-amber-600" />
-          Đang tải không gian phối giao diện website của bạn...
-        </div>
-      </main>
-    );
-  }
-
-  // Strictly isolated empty state: guest or user without any bound sandbox cannot scan customer domains
-  if (!sandbox) {
-    return (
-      <main className="mx-auto flex max-w-3xl flex-col items-center px-6 py-16 text-center">
-        <div className="sg-neu-card w-full rounded-3xl p-10">
-          <div className="sg-neu-card-sm mx-auto flex h-24 w-24 items-center justify-center rounded-3xl p-2">
-            <Image src="/logo-sogia.png" alt="SO GIÁ" width={80} height={80} className="h-20 w-20 object-contain" />
-          </div>
-          <h1 className="sg-gold-wordmark mt-5 text-4xl font-black tracking-wider">SO GIÁ</h1>
-          <p className="mx-auto mt-3 max-w-lg text-sm font-medium text-slate-600">
-            Mỗi doanh nghiệp sở hữu một không gian Sandbox riêng dựa trên logo và hệ màu thương hiệu gốc. Vui lòng mở qua liên kết Sandbox cá nhân hoặc đăng nhập Email để quản lý giao diện ưa thích của bạn.
-          </p>
-
-          <div className="mt-8 flex flex-wrap justify-center gap-4">
-            <Link
-              href="/login"
-              className="sg-neu-btn-gold inline-flex items-center gap-2 rounded-2xl px-6 py-3 text-sm font-extrabold"
-            >
-              <LogIn className="h-4 w-4" />
-              {userLoggedIn ? 'Liên kết Tài khoản' : 'Đăng nhập / Đăng ký Email'}
-            </Link>
-            <Link
-              href="/giai-phap"
-              className="sg-neu-btn-soft inline-flex items-center gap-2 rounded-2xl px-6 py-3 text-sm font-bold text-slate-700"
-            >
-              Tìm hiểu Giải pháp 3 Tầng
-            </Link>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
-  const activeThemeKey = selectedTheme ?? sandbox.templateKey;
-  const unlockedLibrary = Boolean(userLoggedIn || sandbox.unlockedLibrary);
-  const isFavorited = Boolean(
-    favoritesQuery.data?.items.some((f) => f.templateKey === activeThemeKey)
-  );
-
-  const handlePickTheme = (key: string, tier: 'FREE' | 'EMAIL_UNLOCKED') => {
-    if (tier === 'EMAIL_UNLOCKED' && !unlockedLibrary) {
-      setToastMsg(
-        'Đăng ký hoặc đăng nhập bằng Email để mở khóa toàn bộ 12 chủ đề giao diện & lưu mẫu ưa thích!'
-      );
-      setTimeout(() => setToastMsg(null), 4500);
-      return;
-    }
-    setSelectedTheme(key);
-  };
-
-  const handleSaveFavorite = () => {
-    if (!userLoggedIn) {
-      setToastMsg('Vui lòng đăng ký & đăng nhập bằng Email để lưu các mẫu giao diện ưa thích.');
-      setTimeout(() => setToastMsg(null), 4500);
-      return;
-    }
-    const existingFav = favoritesQuery.data?.items.find((f) => f.templateKey === activeThemeKey);
-    if (existingFav) {
-      removeFavoriteMutation.mutate(existingFav.id, {
-        onSuccess: () => {
-          void favoritesQuery.refetch();
-          setToastMsg('Đã xóa khỏi danh sách giao diện ưa thích.');
-          setTimeout(() => setToastMsg(null), 3000);
-        },
-      });
-      return;
-    }
-    const themeMeta = STORY_THEMES_CATALOG.find((t) => t.key === activeThemeKey);
-    addFavoriteMutation.mutate(
-      {
-        sandboxSlug: sandbox.previewSlug,
-        templateKey: activeThemeKey,
-        customLabel: themeMeta?.label,
-        previewToken: activeSandboxRef?.token,
+        customerDomain: cleaned,
+        selectedTemplateId: applyModalTemplate.id,
+        customerPhone: customerPhone.trim() || undefined,
       },
       {
         onSuccess: () => {
-          void favoritesQuery.refetch();
-          setToastMsg(`Đã lưu "${themeMeta?.label ?? activeThemeKey}" vào Bộ sưu tập Ưa thích!`);
-          setTimeout(() => setToastMsg(null), 3500);
+          setSyncSubmittedMsg(
+            `Đã tiếp nhận yêu cầu đồng bộ mẫu [${applyModalTemplate.code}] cho ${cleaned}. Hệ thống đang tự động quét nền & chuẩn hóa link — bản xem trước mã SG-XXXXXX sẽ xuất hiện ở bảng theo dõi bên dưới sau ít giây.`
+          );
+          setCustomerDomain('');
+          setCustomerPhone('');
+          void myRequestsQuery.refetch();
         },
-        onError: (err) => setToastMsg(err.message),
+        onError: (err) => setSyncFormError(err.message),
       }
     );
   };
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
-      {/* Personal Brand Studio Controls (Locked strictly to user's own website) */}
-      <section className="sg-neu-card rounded-3xl p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            {sandbox.structuredContent?.logoUrl ? (
-              <div className="sg-neu-card-sm flex h-14 items-center rounded-2xl bg-white px-3 py-1.5">
-                <Image
-                  src={sandbox.structuredContent.logoUrl}
-                  alt={sandbox.domain}
-                  width={120}
-                  height={36}
-                  unoptimized
-                  className="h-9 w-auto max-w-[120px] object-contain"
-                />
-              </div>
-            ) : (
-              <div className="sg-neu-card-sm flex h-14 w-14 items-center justify-center rounded-2xl p-1.5">
-                <Image src="/logo-sogia.png" alt="SO GIÁ" width={40} height={40} className="h-10 w-10 object-contain" />
-              </div>
-            )}
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg font-black text-slate-900">{sandbox.domain}</h1>
-                {sandbox.brandPalette && (
-                  <span className="sg-neu-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
-                    Hệ màu chuẩn:
-                    <span
-                      className="h-3 w-3 rounded-full border border-white"
-                      style={{ backgroundColor: sandbox.brandPalette.primaryColor }}
-                    />
-                    <span
-                      className="h-3 w-3 rounded-full border border-white"
-                      style={{ backgroundColor: sandbox.brandPalette.secondaryColor }}
-                    />
-                  </span>
-                )}
-              </div>
-              <p className="text-xs font-medium text-slate-500">
-                Thay áo mới từ chính logo &amp; nội dung gốc của website bạn
-              </p>
-            </div>
-          </div>
+    <div className="sg-neu-page min-h-screen">
+      <SiteHeader />
 
-          <div className="flex flex-wrap items-center gap-2">
-            {(sandbox.availablePages?.length ?? 0) > 1 && (
-              <div className="flex items-center gap-1.5">
-                <Layers className="h-4 w-4 text-amber-600" />
-                <select
-                  aria-label="Chọn trang con website của bạn"
-                  value={selectedPath}
-                  onChange={(e) => setSelectedPath(e.target.value)}
-                  className="sg-neu-inset rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none"
-                >
-                  {sandbox.availablePages!.map((p) => (
-                    <option key={p.path} value={p.path}>
-                      [{p.pageType}] {p.path}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+      <main className="mx-auto max-w-6xl space-y-8 px-6 py-8">
+        {/* Admin Quick Outbound Sync Bar (Workflow 1) */}
+        {!authLoading && isAdmin && <AdminQuickSyncStrip templates={publishedQuery.data?.items ?? []} />}
 
-            <button
-              type="button"
-              onClick={() => setViewport((v) => (v === 'DESKTOP' ? 'MOBILE' : 'DESKTOP'))}
-              className="sg-neu-btn-soft inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-slate-700"
+        {/* If Client holds a direct Sandbox link in localStorage, offer 1-click return */}
+        {!authLoading && !isAdmin && activeSandboxRef && (
+          <div className="sg-neu-card-sm flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3 text-xs">
+            <span className="font-bold text-slate-700">
+              Bạn đang có phiên Sandbox cá nhân cho{' '}
+              <strong className="text-slate-900">{activeSandboxRef.domain ?? activeSandboxRef.previewSlug}</strong>
+            </span>
+            <Link
+              href={`/preview/${activeSandboxRef.previewSlug}?token=${encodeURIComponent(activeSandboxRef.token)}`}
+              className="sg-neu-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 font-extrabold"
             >
-              {viewport === 'DESKTOP' ? (
-                <Smartphone className="h-4 w-4" />
-              ) : (
-                <Monitor className="h-4 w-4" />
-              )}
-              {viewport === 'DESKTOP' ? 'Mobile' : 'Desktop'}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSaveFavorite}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold transition ${
-                isFavorited ? 'sg-neu-btn-gold' : 'sg-neu-btn-soft text-slate-800'
-              }`}
-            >
-              <Heart className={`h-4 w-4 ${isFavorited ? 'fill-current' : ''}`} />
-              {isFavorited ? 'Đã lưu ưa thích' : 'Lưu mẫu ưa thích'}
-            </button>
-
-            {!userLoggedIn && (
-              <Link
-                href="/login?mode=register"
-                className="sg-neu-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold"
-              >
-                <Crown className="h-4 w-4" />
-                Đăng ký Email mở 12 mẫu
-              </Link>
-            )}
-          </div>
-        </div>
-
-        {toastMsg && (
-          <div
-            role="status"
-            className="sg-neu-inset mt-4 rounded-2xl px-4 py-2.5 text-xs font-bold text-amber-800"
-          >
-            {toastMsg}
+              Mở lại Sandbox Của Tôi
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
           </div>
         )}
 
-        {/* 12 Story Themes Selector Grid */}
-        <div className="mt-5">
-          <div className="mb-2.5 flex items-center justify-between text-xs font-bold text-slate-600">
-            <span className="inline-flex items-center gap-1.5">
-              <Palette className="h-4 w-4 text-amber-600" />
-              Chọn Câu Chuyện Giao Diện ({unlockedLibrary ? '12/12 Thư viện Đã mở khóa' : '5 Miễn phí + 7 Thư viện Email'})
-            </span>
-          </div>
+        {/* Logged-in Customer's Own Sync Requests Tracker (Workflow 3) */}
+        {user && !isAdmin && (myRequestsQuery.data?.items.length ?? 0) > 0 && (
+          <section className="sg-neu-card rounded-3xl p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-black text-slate-900">
+                <Sparkles className="h-4 w-4 text-amber-600" />
+                Yêu cầu Đồng bộ Website Của Bạn ({myRequestsQuery.data?.pagination.totalItems ?? 0})
+              </h2>
+              <span className="text-xs font-medium text-slate-500">
+                Tự động cập nhật tiến trình quét nền
+              </span>
+            </div>
 
-          <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
-            {STORY_THEMES_CATALOG.map((theme) => {
-              const locked = theme.tier === 'EMAIL_UNLOCKED' && !unlockedLibrary;
-              const active = theme.key === activeThemeKey;
-              return (
-                <button
-                  key={theme.key}
-                  type="button"
-                  onClick={() => handlePickTheme(theme.key, theme.tier)}
-                  className={`flex flex-col justify-between rounded-2xl p-3 text-left transition ${
-                    active ? 'sg-neu-btn-gold' : 'sg-neu-btn-soft'
-                  } ${locked ? 'opacity-70' : ''}`}
+            <div className="mt-4 grid gap-3 md:grid-cols-2">
+              {myRequestsQuery.data!.items.map((req) => (
+                <div
+                  key={req.id}
+                  className="sg-neu-card-sm flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-xs"
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-extrabold">{theme.label}</span>
-                    {locked ? (
-                      <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                    ) : theme.tier === 'EMAIL_UNLOCKED' ? (
-                      <Crown className="h-3.5 w-3.5 shrink-0 text-amber-700" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                  <div>
+                    <div className="font-extrabold text-slate-900">{req.customerDomain}</div>
+                    <div className="text-[11px] text-slate-500">
+                      Mẫu: <strong className="text-amber-800">{req.selectedTemplate.code}</strong> —{' '}
+                      {req.selectedTemplate.name}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`sg-neu-pill rounded-full px-3 py-1 text-[11px] font-black ${
+                        req.requestStatus === 'COMPLETED'
+                          ? 'text-emerald-700'
+                          : req.requestStatus === 'SCANNING'
+                            ? 'text-amber-700'
+                            : 'text-slate-600'
+                      }`}
+                    >
+                      {req.requestStatus === 'SCANNING'
+                        ? 'Đang quét tự động...'
+                        : req.requestStatus === 'COMPLETED'
+                          ? 'Sẵn sàng xem trước'
+                          : 'Đang chờ duyệt'}
+                    </span>
+                    {req.syncProject && (
+                      <Link
+                        href={req.syncProject.previewUrl}
+                        className="sg-neu-btn-gold inline-flex items-center gap-1 rounded-xl px-3 py-1.5 font-extrabold"
+                      >
+                        Xem {req.syncProject.uniqueCode}
+                        <ExternalLink className="h-3 w-3" />
+                      </Link>
                     )}
                   </div>
-                  <span className="mt-1 line-clamp-1 text-[11px] opacity-80">{theme.storyTitle}</span>
+                </div>
+              ))}
+            </div>
+
+            {myRequestsQuery.data && (
+              <PaginationControls
+                page={myRequestsQuery.data.pagination.page}
+                limit={myRequestsQuery.data.pagination.limit}
+                totalItems={myRequestsQuery.data.pagination.totalItems}
+                totalPages={myRequestsQuery.data.pagination.totalPages}
+                onPageChange={setMyReqPage}
+                onLimitChange={(next) => {
+                  setMyReqLimit(next);
+                  setMyReqPage(1);
+                }}
+              />
+            )}
+          </section>
+        )}
+
+        {/* =============================================================== */}
+        {/* WORKFLOW 3: SHOWROOM THƯ VIỆN GIAO DIỆN CHUẨN HÓA (PUBLISHED)   */}
+        {/* =============================================================== */}
+        <section className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="sg-neu-card-sm flex h-12 w-12 items-center justify-center rounded-2xl p-1.5">
+                <Image src="/logo-sogia.png" alt="SO GIÁ" width={36} height={36} className="h-9 w-9 object-contain" />
+              </div>
+              <div>
+                <h1 className="text-xl font-black tracking-tight text-slate-900">
+                  Showroom Thư viện Giao diện Chuẩn hóa SO GIÁ
+                </h1>
+                <p className="text-xs font-medium text-slate-500">
+                  Đồng bộ 100% dữ liệu thực &amp; link gốc từ website của bạn • Không sinh nội dung giả
+                </p>
+              </div>
+            </div>
+
+            {/* Industry Filter Pills */}
+            <div className="flex flex-wrap gap-2">
+              {INDUSTRY_TABS.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => {
+                    setIndustryFilter(tab.key);
+                    setPage(1);
+                  }}
+                  className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                    industryFilter === tab.key ? 'sg-neu-btn-gold' : 'sg-neu-btn-soft text-slate-700'
+                  }`}
+                >
+                  {tab.label}
                 </button>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* Saved Favorite Themes (Paginated with 5, 10, 20, 50) */}
-      {userLoggedIn && (
-        <section className="sg-neu-card rounded-3xl p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-              <Heart className="h-4 w-4 fill-amber-500 text-amber-600" />
-              Giao diện Ưa thích Đã Lưu ({favoritesQuery.data?.pagination.totalItems ?? 0})
-            </h2>
+              ))}
+            </div>
           </div>
 
-          {(favoritesQuery.data?.items.length ?? 0) === 0 ? (
-            <p className="mt-2 text-xs text-slate-500">
-              Bạn chưa lưu mẫu nào. Chọn một chủ đề giao diện ở trên rồi bấm &ldquo;Lưu mẫu ưa thích&rdquo; để lưu lại so sánh.
-            </p>
+          {publishedQuery.isLoading ? (
+            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <div key={n} className="sg-neu-card h-72 animate-pulse rounded-3xl" />
+              ))}
+            </div>
           ) : (
             <>
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {favoritesQuery.data!.items.map((fav) => (
-                  <div
-                    key={fav.id}
-                    className="sg-neu-card-sm flex items-center justify-between gap-3 rounded-2xl px-4 py-3"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedTheme(fav.templateKey)}
-                      className="text-left"
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                {(publishedQuery.data?.items ?? []).map((tpl) => {
+                  const [c1, c2] = MINI_SWATCH_BY_INDUSTRY[tpl.industryCategory] ?? ['#0F4C81', '#F59E0B'];
+                  return (
+                    <article
+                      key={tpl.id}
+                      className="sg-neu-card flex flex-col justify-between overflow-hidden rounded-3xl p-5 transition hover:-translate-y-0.5"
                     >
-                      <div className="text-xs font-extrabold text-slate-900">
-                        {fav.customLabel || fav.templateKey}
+                      <div>
+                        {/* Stylized Miniature Pre-Approved Layout Preview */}
+                        <div className="sg-neu-inset relative h-36 overflow-hidden rounded-2xl p-3">
+                          <div
+                            className="flex h-6 items-center justify-between rounded-lg px-2.5"
+                            style={{ backgroundColor: c1 }}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="h-2.5 w-2.5 rounded-full bg-white/90" />
+                              <span className="h-1.5 w-14 rounded-full bg-white/75" />
+                            </div>
+                            <span
+                              className="h-2.5 w-10 rounded-full"
+                              style={{ backgroundColor: c2 }}
+                            />
+                          </div>
+                          <div className="mt-2.5 grid grid-cols-12 gap-2">
+                            <div className="col-span-7 space-y-1.5">
+                              <div className="h-2.5 w-4/5 rounded bg-slate-400/60" />
+                              <div className="h-2 w-full rounded bg-slate-300/70" />
+                              <div className="h-2 w-2/3 rounded bg-slate-300/70" />
+                              <div
+                                className="mt-2 h-4 w-16 rounded-md"
+                                style={{ backgroundColor: c2 }}
+                              />
+                            </div>
+                            <div
+                              className="col-span-5 h-16 rounded-xl opacity-85"
+                              style={{
+                                background: `linear-gradient(135deg, ${c1}, ${c2})`,
+                              }}
+                            />
+                          </div>
+                          <span className="sg-neu-pill absolute bottom-2.5 left-3 rounded-lg px-2 py-0.5 font-mono text-[10px] font-black text-amber-800">
+                            {tpl.code}
+                          </span>
+                          <span className="sg-neu-pill absolute bottom-2.5 right-3 inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                            <ShieldCheck className="h-3 w-3" />
+                            WAF Ready
+                          </span>
+                        </div>
+
+                        <div className="mt-4 flex items-center justify-between gap-2">
+                          <h2 className="text-base font-black text-slate-900">{tpl.name}</h2>
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-xs text-slate-600">{tpl.description}</p>
+
+                        <div className="mt-3 flex flex-wrap gap-1.5 text-[10px] font-bold text-slate-600">
+                          <span className="sg-neu-pill rounded-lg px-2 py-0.5">Zero-Hallucination</span>
+                          <span className="sg-neu-pill rounded-lg px-2 py-0.5">Chuẩn hóa Link Gốc</span>
+                          <span className="sg-neu-pill rounded-lg px-2 py-0.5">
+                            {tpl.layoutMode}
+                          </span>
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {fav.domain} • {new Date(fav.createdAt).toLocaleDateString('vi-VN')}
+
+                      <div className="mt-5 flex flex-col gap-2 pt-3">
+                        <button
+                          type="button"
+                          onClick={() => handleTemplateAction(tpl, 'APPLY')}
+                          className="sg-neu-btn-gold inline-flex w-full items-center justify-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-extrabold transition"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          Áp dụng mẫu này cho website của tôi
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTemplateAction(tpl, 'DEMO')}
+                          className="sg-neu-btn-soft inline-flex w-full items-center justify-center gap-1.5 rounded-2xl px-4 py-2 text-xs font-bold text-slate-700"
+                        >
+                          <Eye className="h-3.5 w-3.5 text-amber-600" />
+                          Xem chi tiết Demo
+                        </button>
                       </div>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Xóa mẫu ưa thích"
-                      onClick={() =>
-                        removeFavoriteMutation.mutate(fav.id, {
-                          onSuccess: () => void favoritesQuery.refetch(),
-                        })
-                      }
-                      className="sg-neu-btn-soft rounded-xl p-2 text-slate-500 hover:text-red-600"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
+                    </article>
+                  );
+                })}
               </div>
-              {favoritesQuery.data && (
+
+              {publishedQuery.data && (
                 <PaginationControls
-                  page={favoritesQuery.data.pagination.page}
-                  limit={favoritesQuery.data.pagination.limit}
-                  totalItems={favoritesQuery.data.pagination.totalItems}
-                  totalPages={favoritesQuery.data.pagination.totalPages}
-                  onPageChange={setFavPage}
+                  page={publishedQuery.data.pagination.page}
+                  limit={publishedQuery.data.pagination.limit}
+                  totalItems={publishedQuery.data.pagination.totalItems}
+                  totalPages={publishedQuery.data.pagination.totalPages}
+                  onPageChange={setPage}
                   onLimitChange={(next) => {
-                    setFavLimit(next);
-                    setFavPage(1);
+                    setLimit(next);
+                    setPage(1);
                   }}
                 />
               )}
             </>
           )}
         </section>
+      </main>
+
+      {/* =============================================================== */}
+      {/* AUTH GATE POPUP (Saves selected_template_id & unlocks instantly)*/}
+      {/* =============================================================== */}
+      {authModalOpen && pendingAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm">
+          <div className="sg-neu-card relative w-full max-w-md rounded-3xl p-7">
+            <button
+              type="button"
+              aria-label="Đóng hộp thoại đăng nhập"
+              onClick={() => setAuthModalOpen(false)}
+              className="sg-neu-btn-soft absolute right-4 top-4 rounded-xl p-2"
+            >
+              <X className="h-4 w-4" />
+            </button>
+
+            <div className="flex items-center gap-3">
+              <div className="sg-neu-card-sm flex h-12 w-12 items-center justify-center rounded-2xl p-1.5">
+                <Image src="/logo-sogia.png" alt="SO GIÁ" width={36} height={36} className="h-9 w-9 object-contain" />
+              </div>
+              <div>
+                <div className="text-xs font-extrabold text-amber-800">
+                  Đã giữ mẫu [{pendingAction.template.code}]
+                </div>
+                <h2 className="text-lg font-black text-slate-900">
+                  Đăng nhập nhanh để tiếp tục
+                </h2>
+              </div>
+            </div>
+
+            <div className="sg-neu-inset mt-5 flex gap-1.5 rounded-2xl p-1 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab('register');
+                  setAuthError(null);
+                }}
+                className={`flex-1 rounded-xl py-2 transition ${
+                  authTab === 'register' ? 'sg-neu-btn-gold' : 'text-slate-600'
+                }`}
+              >
+                Đăng ký nhanh
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab('login');
+                  setAuthError(null);
+                }}
+                className={`flex-1 rounded-xl py-2 transition ${
+                  authTab === 'login' ? 'sg-neu-btn-gold' : 'text-slate-600'
+                }`}
+              >
+                Đã có tài khoản
+              </button>
+            </div>
+
+            <form onSubmit={handleQuickAuthSubmit} className="mt-4 space-y-3">
+              {authTab === 'register' && (
+                <div className="sg-neu-inset flex items-center gap-2 rounded-2xl px-3.5 py-2.5">
+                  <User className="h-4 w-4 text-amber-600" />
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    value={authFullName}
+                    onChange={(e) => setAuthFullName(e.target.value)}
+                    placeholder="Họ tên hoặc Tên doanh nghiệp"
+                    className="w-full bg-transparent text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="sg-neu-inset flex items-center gap-2 rounded-2xl px-3.5 py-2.5">
+                <Mail className="h-4 w-4 text-amber-600" />
+                <input
+                  type="text"
+                  required
+                  value={authIdentifier}
+                  onChange={(e) => setAuthIdentifier(e.target.value)}
+                  placeholder="Email hoặc Số điện thoại (vd: 0912345678)"
+                  className="w-full bg-transparent text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                />
+              </div>
+
+              <div className="sg-neu-inset flex items-center gap-2 rounded-2xl px-3.5 py-2.5">
+                <Lock className="h-4 w-4 text-amber-600" />
+                <input
+                  type="password"
+                  required
+                  minLength={authTab === 'register' ? 8 : 1}
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder={authTab === 'register' ? 'Mật khẩu (tối thiểu 8 ký tự)' : 'Mật khẩu'}
+                  className="w-full bg-transparent text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                />
+              </div>
+
+              {authError && (
+                <p role="alert" className="text-xs font-bold text-red-600">
+                  {authError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={loginMutation.isPending || registerMutation.isPending}
+                className="sg-neu-btn-gold flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-xs font-extrabold disabled:opacity-60"
+              >
+                {loginMutation.isPending || registerMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <KeyRound className="h-4 w-4" />
+                )}
+                {authTab === 'register'
+                  ? 'Đăng ký & Tiếp tục áp dụng mẫu'
+                  : 'Đăng nhập & Tiếp tục'}
+              </button>
+            </form>
+          </div>
+        </div>
       )}
 
-      {/* Live Website Theme Preview Frame */}
-      <section className="flex justify-center">
-        <div
-          className={`sg-neu-card overflow-hidden rounded-3xl transition-all duration-300 ${
-            viewport === 'MOBILE' ? 'w-[390px]' : 'w-full'
-          }`}
-        >
-          {sandbox.structuredContent ? (
-            <ModernPreviewRenderer
-              content={sandbox.structuredContent}
-              templateKey={activeThemeKey}
-              activePath={sandbox.activePath ?? '/'}
-              brandPaletteOverride={sandbox.brandPalette}
-              onSelectMockAction={(label) => setToastMsg(`Bản xem trước SO GIÁ: ${label}`)}
-            />
-          ) : (
-            <iframe
-              title={`Xem trước ${sandbox.domain}`}
-              srcDoc={sandbox.transformedHtml}
-              sandbox="allow-same-origin"
-              className="h-[78vh] w-full border-0"
-            />
-          )}
+      {/* =============================================================== */}
+      {/* POST-LOGIN DOMAIN CONFIRMATION MODAL (sg_sync_requests)         */}
+      {/* =============================================================== */}
+      {applyModalTemplate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm">
+          <div className="sg-neu-card relative w-full max-w-lg rounded-3xl p-7">
+            <button
+              type="button"
+              aria-label="Đóng biểu mẫu đồng bộ"
+              onClick={() => setApplyModalTemplate(null)}
+              className="sg-neu-btn-soft absolute right-4 top-4 rounded-xl p-2"
+            >
+              <X className="h-4 w-4" />
+            </button>
+
+            <span className="sg-neu-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-[11px] font-black text-amber-800">
+              <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+              MẪU ĐÃ CHỌN: {applyModalTemplate.code}
+            </span>
+            <h2 className="mt-2 text-lg font-black text-slate-900">
+              Xác nhận Tên miền Website Hiện tại của Bạn
+            </h2>
+            <p className="mt-1 text-xs text-slate-600">
+              Hệ thống SO GIÁ sẽ tự động quét bề mặt thụ động, giữ nguyên 100% nội dung &amp; đường dẫn gốc của website bạn rồi đổ vào mẫu{' '}
+              <strong>{applyModalTemplate.name}</strong>.
+            </p>
+
+            {syncSubmittedMsg ? (
+              <div className="mt-5 space-y-4">
+                <div
+                  role="status"
+                  className="sg-neu-card-sm flex items-start gap-2.5 rounded-2xl p-4 text-xs font-bold text-emerald-800"
+                >
+                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                  <span>{syncSubmittedMsg}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setApplyModalTemplate(null)}
+                  className="sg-neu-btn-gold w-full rounded-2xl py-3 text-xs font-extrabold"
+                >
+                  Theo dõi tiến trình trên Trang chủ
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitSyncRequest} className="mt-5 space-y-4">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Tên miền website hiện tại *
+                  </label>
+                  <div className="sg-neu-inset flex items-center gap-2 rounded-2xl px-4 py-3">
+                    <Globe className="h-4 w-4 text-amber-600" />
+                    <input
+                      type="text"
+                      required
+                      value={customerDomain}
+                      onChange={(e) => setCustomerDomain(e.target.value)}
+                      placeholder="vd: doanhnghiep.vn"
+                      className="w-full bg-transparent text-sm font-semibold text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Số điện thoại / Zalo nhận link bản xem trước
+                  </label>
+                  <div className="sg-neu-inset flex items-center gap-2 rounded-2xl px-4 py-3">
+                    <Phone className="h-4 w-4 text-amber-600" />
+                    <input
+                      type="tel"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      placeholder="vd: 0912345678"
+                      className="w-full bg-transparent text-sm font-semibold text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {syncFormError && (
+                  <p role="alert" className="text-xs font-bold text-red-600">
+                    {syncFormError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={createRequestMutation.isPending}
+                  className="sg-neu-btn-gold flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-xs font-extrabold disabled:opacity-60"
+                >
+                  {createRequestMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  Gửi Yêu cầu Đồng bộ &amp; Quét Tự động Ngay
+                </button>
+              </form>
+            )}
+          </div>
         </div>
-      </section>
-    </main>
+      )}
+
+      {/* =============================================================== */}
+      {/* INTERACTIVE TEMPLATE DEMO PREVIEW MODAL                         */}
+      {/* =============================================================== */}
+      {demoModalTemplate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm">
+          <div className="sg-neu-card flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/70 px-6 py-4">
+              <div>
+                <span className="font-mono text-xs font-black text-amber-700">
+                  DEMO SHOWROOM • {demoModalTemplate.code}
+                </span>
+                <h3 className="text-base font-black text-slate-900">{demoModalTemplate.name}</h3>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDemoViewport((v) => (v === 'DESKTOP' ? 'MOBILE' : 'DESKTOP'))}
+                  className="sg-neu-btn-soft inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
+                >
+                  {demoViewport === 'DESKTOP' ? (
+                    <Smartphone className="h-4 w-4" />
+                  ) : (
+                    <Monitor className="h-4 w-4" />
+                  )}
+                  {demoViewport === 'DESKTOP' ? 'Mobile' : 'Desktop'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = demoModalTemplate;
+                    setDemoModalTemplate(null);
+                    setSyncFormError(null);
+                    setSyncSubmittedMsg(null);
+                    setApplyModalTemplate(chosen);
+                  }}
+                  className="sg-neu-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Áp dụng mẫu này cho website của tôi
+                </button>
+                <button
+                  type="button"
+                  aria-label="Đóng bản demo"
+                  onClick={() => setDemoModalTemplate(null)}
+                  className="sg-neu-btn-soft rounded-xl p-2"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-1 justify-center overflow-y-auto bg-[#E2E8F0] p-4">
+              <div
+                className={`overflow-hidden rounded-2xl bg-white shadow-2xl transition-all ${
+                  demoViewport === 'MOBILE' ? 'w-[390px]' : 'w-full'
+                }`}
+              >
+                <CuratedTemplateRenderer
+                  layoutMode={demoModalTemplate.layoutMode}
+                  templateCode={demoModalTemplate.code}
+                  templateName={demoModalTemplate.name}
+                  asset={buildSampleIndustryAsset(demoModalTemplate.industryCategory)}
+                  isDemoMode
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AdminQuickSyncStrip({ templates }: { templates: UiTemplateDto[] }) {
+  const createProjectMutation = useCreateSyncProject();
+  const [domainInput, setDomainInput] = useState('');
+  const [vertical, setVertical] = useState<IndustryVerticalDto>('CORPORATE');
+  const [templateId, setTemplateId] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [result, setResult] = useState<{
+    uniqueCode: string;
+    targetDomain: string;
+    previewUrl: string;
+    urlMappingsCount: number;
+    productsServicesCount: number;
+  } | null>(null);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setResult(null);
+
+    const cleaned = domainInput
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '');
+    if (!DOMAIN_REGEX.test(cleaned)) {
+      setErrorMsg('Tên miền không hợp lệ. Vui lòng nhập dạng example.vn.');
+      return;
+    }
+
+    createProjectMutation.mutate(
+      { domain: cleaned, industryVertical: vertical, templateId: templateId || undefined },
+      {
+        onSuccess: (res) => {
+          setResult({
+            uniqueCode: res.uniqueCode,
+            targetDomain: res.targetDomain,
+            previewUrl: res.previewUrl,
+            urlMappingsCount: res.extractedStats.urlMappingsCount,
+            productsServicesCount: res.extractedStats.productsServicesCount,
+          });
+          setDomainInput('');
+        },
+        onError: (err) => setErrorMsg(err.message),
+      }
+    );
+  };
+
+  const handleCopy = async () => {
+    if (!result || typeof window === 'undefined') return;
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}${result.previewUrl}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  return (
+    <section className="space-y-4">
+      <div className="sg-neu-card rounded-3xl p-6 sm:p-7">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="sg-neu-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-extrabold text-amber-800">
+            <Crown className="h-3.5 w-3.5 text-amber-600" />
+            QUẢN TRỊ VIÊN • QUÉT SẠCH &amp; XUẤT MÃ ĐỊNH DANH SG-XXXXXX
+          </span>
+          <Link
+            href="/nha-may-mau"
+            className="text-xs font-extrabold text-amber-800 hover:underline"
+          >
+            Mở Nhà máy Mẫu &amp; Hàng đợi Yêu cầu &rarr;
+          </Link>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 grid gap-3 md:grid-cols-12">
+          <div className="sg-neu-inset flex items-center gap-2 rounded-2xl px-4 py-3 md:col-span-4">
+            <Globe className="h-4 w-4 text-amber-600" />
+            <input
+              type="text"
+              value={domainInput}
+              onChange={(e) => setDomainInput(e.target.value)}
+              placeholder="Tên miền khách hàng (vd: victoriavn.com)"
+              aria-label="Nhập tên miền khách hàng"
+              className="w-full bg-transparent text-sm font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none"
+            />
+          </div>
+
+          <select
+            value={vertical}
+            onChange={(e) => setVertical(e.target.value as IndustryVerticalDto)}
+            aria-label="Chọn ngành nghề"
+            className="sg-neu-inset cursor-pointer rounded-2xl px-3.5 py-3 text-sm font-semibold text-slate-800 focus:outline-none md:col-span-3"
+          >
+            <option value="CORPORATE">Doanh nghiệp SME</option>
+            <option value="HEALTHCARE">Y tế / Phòng khám</option>
+            <option value="RETAIL">Bán lẻ / BĐS</option>
+            <option value="EDUCATION">Giáo dục</option>
+            <option value="PORTAL">Cổng thông tin</option>
+          </select>
+
+          <select
+            value={templateId}
+            onChange={(e) => setTemplateId(e.target.value)}
+            aria-label="Chọn mẫu giao diện"
+            className="sg-neu-inset cursor-pointer rounded-2xl px-3.5 py-3 text-sm font-semibold text-slate-800 focus:outline-none md:col-span-3"
+          >
+            <option value="">Mẫu chuẩn theo ngành</option>
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                [{t.code}] {t.name}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="submit"
+            disabled={createProjectMutation.isPending}
+            className="sg-neu-btn-gold inline-flex items-center justify-center gap-1.5 rounded-2xl px-4 py-3 text-xs font-extrabold disabled:opacity-60 md:col-span-2"
+          >
+            {createProjectMutation.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Radar className="h-4 w-4" />
+            )}
+            Xuất Mã SG
+          </button>
+        </form>
+
+        {errorMsg && (
+          <p role="alert" className="mt-3 text-xs font-bold text-red-600">
+            {errorMsg}
+          </p>
+        )}
+
+        {result && (
+          <div className="sg-neu-card-sm mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3.5 text-xs">
+            <div>
+              <span className="font-extrabold text-emerald-700">
+                Đã xuất dự án {result.uniqueCode} cho {result.targetDomain}
+              </span>
+              <span className="ml-2 text-slate-500">
+                ({result.urlMappingsCount} link chuẩn hóa • {result.productsServicesCount} sản phẩm/DV)
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="sg-neu-btn-soft inline-flex items-center gap-1 rounded-xl px-3 py-1.5 font-bold text-slate-800"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? 'Đã copy' : 'Copy Link'}
+              </button>
+              <Link
+                href={result.previewUrl}
+                className="sg-neu-btn-gold inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 font-extrabold"
+              >
+                Mở {result.previewUrl}
+                <ExternalLink className="h-3 w-3" />
+              </Link>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Admin 4-Card Quick Navigation */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Link href="/nha-may-mau" className="sg-neu-card-sm flex items-center gap-3 rounded-2xl p-4 transition hover:-translate-y-0.5">
+          <Factory className="h-6 w-6 text-amber-600" />
+          <div>
+            <div className="text-xs font-black text-slate-900">Nhà máy Mẫu &amp; Sync</div>
+            <div className="text-[11px] text-slate-500">Duyệt mẫu &amp; hàng đợi</div>
+          </div>
+        </Link>
+        <Link href="/ao-ca" className="sg-neu-card-sm flex items-center gap-3 rounded-2xl p-4 transition hover:-translate-y-0.5">
+          <Fish className="h-6 w-6 text-amber-600" />
+          <div>
+            <div className="text-xs font-black text-slate-900">Kho Ao Cá</div>
+            <div className="text-[11px] text-slate-500">Gợi ý &amp; quét sâu</div>
+          </div>
+        </Link>
+        <Link href="/bao-cao" className="sg-neu-card-sm flex items-center gap-3 rounded-2xl p-4 transition hover:-translate-y-0.5">
+          <FileBarChart2 className="h-6 w-6 text-amber-600" />
+          <div>
+            <div className="text-xs font-black text-slate-900">Kho Báo cáo</div>
+            <div className="text-[11px] text-slate-500">Security, UX &amp; SEO</div>
+          </div>
+        </Link>
+        <Link href="/quan-tri" className="sg-neu-card-sm flex items-center gap-3 rounded-2xl p-4 transition hover:-translate-y-0.5">
+          <Activity className="h-6 w-6 text-amber-600" />
+          <div>
+            <div className="text-xs font-black text-slate-900">Command Center</div>
+            <div className="text-[11px] text-slate-500">Proxy WAF &amp; Leads</div>
+          </div>
+        </Link>
+      </div>
+    </section>
   );
 }

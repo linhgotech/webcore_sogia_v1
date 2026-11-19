@@ -297,6 +297,205 @@ export interface DashboardOverviewDto {
   }>;
 }
 
+export type IndustryVerticalDto =
+  | 'HEALTHCARE'
+  | 'EDUCATION'
+  | 'RETAIL'
+  | 'CORPORATE'
+  | 'PORTAL';
+
+export type TemplateStatusDto = 'DRAFT' | 'APPROVED' | 'PUBLISHED';
+export type SyncProjectStatusDto = 'SYNCED' | 'SENT' | 'ACTIVE';
+export type SyncRequestStatusDto = 'PENDING' | 'SCANNING' | 'COMPLETED';
+
+export interface UiTemplateDto {
+  id: string;
+  code: string;
+  name: string;
+  storyTitle: string;
+  description: string;
+  industryCategory: IndustryVerticalDto;
+  layoutMode: string;
+  previewThumbnail?: string | null;
+  componentSchema: Record<string, unknown>;
+  tier: string;
+  status: TemplateStatusDto;
+  createdByAgent: string;
+  publishedAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  usageProjectsCount?: number;
+  usageRequestsCount?: number;
+}
+
+export interface PublishedTemplatesListDto {
+  pagination: PaginationMetaDto;
+  items: UiTemplateDto[];
+}
+
+export interface AdminTemplatesListDto {
+  summary: {
+    total: number;
+    draft: number;
+    approved: number;
+    published: number;
+  };
+  pagination: PaginationMetaDto;
+  items: UiTemplateDto[];
+}
+
+export interface CanonicalUrlMappingDto {
+  id?: string;
+  originalHref: string;
+  canonicalUrl: string;
+  linkType: string;
+  linkLabel: string | null;
+}
+
+export interface CrawledAssetDto {
+  id: string;
+  domain: string;
+  originUrl: string;
+  brandName: string;
+  logoUrl: string | null;
+  faviconUrl: string | null;
+  brandPalette: BrandPaletteDto;
+  heroData: {
+    headline: string;
+    subheadline: string;
+    heroImageUrl: string | null;
+    ctaText: string | null;
+    ctaHref: string | null;
+  };
+  rawMenus: Array<{ label: string; href: string; originalHref?: string }>;
+  rawProductsServices: Array<{
+    title: string;
+    description: string;
+    imageUrl: string | null;
+    priceText: string | null;
+    href: string;
+    originalHref?: string;
+    tag: string;
+  }>;
+  rawArticles: Array<{
+    title: string;
+    summary: string;
+    imageUrl: string | null;
+    href: string;
+    originalHref?: string;
+    publishedHint: string | null;
+  }>;
+  rawHighlights: string[];
+  contactInfo: {
+    phones: string[];
+    emails: string[];
+    addresses: string[];
+    taxId: string | null;
+  };
+  urlMappings: CanonicalUrlMappingDto[];
+}
+
+export interface SyncProjectSummaryDto {
+  id: string;
+  uniqueCode: string;
+  targetDomain: string;
+  previewUrl: string;
+  status: SyncProjectStatusDto;
+  viewCount: number;
+  lastViewedAt: string | null;
+  template: {
+    id: string;
+    code: string;
+    name: string;
+    industryCategory: IndustryVerticalDto;
+    layoutMode: string;
+  };
+  brandName: string;
+  logoUrl: string | null;
+  urlMappingsCount: number;
+  securityReport: {
+    publicSlug: string;
+    securityScore: number;
+    uxScore: number;
+    seoScore: number;
+    overallRiskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  } | null;
+  createdAt: string;
+}
+
+export interface SyncProjectsListDto {
+  pagination: PaginationMetaDto;
+  items: SyncProjectSummaryDto[];
+}
+
+export interface PublicSyncProjectDto {
+  id: string;
+  uniqueCode: string;
+  targetDomain: string;
+  previewUrl: string;
+  status: SyncProjectStatusDto;
+  viewCount: number;
+  template: {
+    id: string;
+    code: string;
+    name: string;
+    storyTitle: string;
+    description: string;
+    industryCategory: IndustryVerticalDto;
+    layoutMode: string;
+    componentSchema: Record<string, unknown>;
+  };
+  asset: CrawledAssetDto;
+  securityReport: {
+    publicSlug: string;
+    securityScore: number;
+    uxScore: number;
+    seoScore: number;
+    overallRiskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+    executiveSummary: string;
+    findings: Array<{
+      id: string;
+      severity: string;
+      title: string;
+      businessImpact: string;
+      virtualPatchAvailable: boolean;
+    }>;
+  } | null;
+}
+
+export interface SyncRequestDto {
+  id: string;
+  userId: string;
+  customerDomain: string;
+  selectedTemplateId: string;
+  customerPhone: string | null;
+  note: string | null;
+  requestStatus: SyncRequestStatusDto;
+  syncProjectId: string | null;
+  scanError: string | null;
+  createdAt: string;
+  updatedAt: string;
+  user?: { id: string; fullName: string; email: string };
+  selectedTemplate: {
+    id: string;
+    code: string;
+    name: string;
+    industryCategory: IndustryVerticalDto;
+    layoutMode?: string;
+  };
+  syncProject?: {
+    id: string;
+    uniqueCode: string;
+    previewUrl: string;
+    status: SyncProjectStatusDto;
+  } | null;
+}
+
+export interface SyncRequestsListDto {
+  pagination: PaginationMetaDto;
+  items: SyncRequestDto[];
+}
+
 export interface ApiErrorNormalized {
   code: string;
   message: string;

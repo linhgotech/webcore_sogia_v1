@@ -3,6 +3,7 @@ import * as cheerio from 'cheerio';
 export interface StructuredNavItem {
   label: string;
   href: string;
+  originalHref?: string;
 }
 
 export interface StructuredCardItem {
@@ -11,13 +12,31 @@ export interface StructuredCardItem {
   imageUrl: string | null;
   priceText: string | null;
   href: string;
+  originalHref?: string;
   tag: string;
+}
+
+export interface StructuredArticleItem {
+  title: string;
+  summary: string;
+  imageUrl: string | null;
+  href: string;
+  originalHref: string;
+  publishedHint: string | null;
+}
+
+export interface CanonicalUrlMapping {
+  originalHref: string;
+  canonicalUrl: string;
+  linkType: 'NAV' | 'IMAGE' | 'PRODUCT_SERVICE' | 'ARTICLE' | 'CTA' | 'INTERNAL';
+  linkLabel: string | null;
 }
 
 export interface StructuredContacts {
   phones: string[];
   emails: string[];
   addresses: string[];
+  taxId: string | null;
 }
 
 export interface DiscoveredInternalLink {
@@ -49,13 +68,16 @@ export interface StructuredSiteContent {
     headline: string;
     subheadline: string;
     heroImageUrl: string | null;
-    ctaText: string;
-    ctaHref: string;
+    ctaText: string | null;
+    ctaHref: string | null;
   };
   navItems: StructuredNavItem[];
   cards: StructuredCardItem[];
+  productsServices: StructuredCardItem[];
+  articles: StructuredArticleItem[];
   highlights: string[];
   contacts: StructuredContacts;
+  urlMappings: CanonicalUrlMapping[];
   discoveredInternalLinks: DiscoveredInternalLink[];
   discoveredExternalDomains: string[];
 }
@@ -282,40 +304,74 @@ export function extractStructuredSiteContent(
   domain: string,
   originUrl: string
 ): StructuredSiteContent {
-  const $ = cheerio.load(rawHtml || '<html><head><title>Site</title></head><body></body></html>');
+  const $ = cheerio.load(rawHtml || '<html><head><title></title></head><body></body></html>');
 
-  const pageTitle = $('title').first().text().trim() || domain;
+  // Respect <base href> when resolving relative paths (../images/logo.png, /san-pham/...)
+  const baseHrefRaw = $('base[href]').attr('href');
+  const effectiveBaseUrl = resolveAbsoluteUrl(baseHrefRaw, originUrl) || originUrl;
+
+  const urlMappings: CanonicalUrlMapping[] = [];
+  const seenMappings = new Set<string>();
+  const registerMapping = (
+    originalHref: string | undefined | null,
+    canonicalUrl: string | null,
+    linkType: CanonicalUrlMapping['linkType'],
+    linkLabel?: string | null
+  ) => {
+    if (!originalHref || !canonicalUrl) return;
+    const orig = originalHref.trim();
+    if (!orig) return;
+    const key = `${linkType}|${orig}|${canonicalUrl}`;
+    if (seenMappings.has(key) || urlMappings.length >= 120) return;
+    seenMappings.add(key);
+    urlMappings.push({
+      originalHref: orig.slice(0, 1000),
+      canonicalUrl: canonicalUrl.slice(0, 1000),
+      linkType,
+      linkLabel: linkLabel ? linkLabel.slice(0, 200) : null,
+    });
+  };
+
+  const pageTitle = $('title').first().text().replace(/\s+/g, ' ').trim() || domain;
   const ogSiteName = $('meta[property="og:site_name"]').attr('content')?.trim();
   const brandName = ogSiteName || pageTitle.split(/\s*[-|–|:]\s*/)[0]?.trim() || domain;
 
+  // Strict Zero-Hallucination: never invent marketing fluff if meta description is absent
   const metaDescription =
-    $('meta[name="description"]').attr('content')?.trim() ||
-    $('meta[property="og:description"]').attr('content')?.trim() ||
-    `Trải nghiệm giao diện hiện đại, tốc độ cao và bảo mật WAF cho ${domain}.`;
+    $('meta[name="description"]').attr('content')?.replace(/\s+/g, ' ').trim() ||
+    $('meta[property="og:description"]').attr('content')?.replace(/\s+/g, ' ').trim() ||
+    '';
 
   const canonicalUrl =
-    resolveAbsoluteUrl($('link[rel="canonical"]').attr('href'), originUrl) || originUrl;
+    resolveAbsoluteUrl($('link[rel="canonical"]').attr('href'), effectiveBaseUrl) || originUrl;
 
-  const faviconUrl =
-    resolveAbsoluteUrl($('link[rel="icon"], link[rel="shortcut icon"]').attr('href'), originUrl) ||
-    null;
+  const faviconHrefRaw = $('link[rel="icon"], link[rel="shortcut icon"]').attr('href');
+  const faviconUrl = resolveAbsoluteUrl(faviconHrefRaw, effectiveBaseUrl) || null;
+  if (faviconUrl) registerMapping(faviconHrefRaw, faviconUrl, 'IMAGE', 'Favicon');
 
-  // Logo discovery
+  // Logo discovery with canonical mapping
   let logoUrl: string | null = null;
   $('header img, .logo img, a.navbar-brand img, img[alt*="logo" i], img[class*="logo" i]').each(
     (_, el) => {
       if (!logoUrl) {
-        logoUrl = extractImageUrl($(el), originUrl);
+        const $img = $(el);
+        const rawSrc = $img.attr('data-src') || $img.attr('src');
+        const resolved = extractImageUrl($img, effectiveBaseUrl);
+        if (resolved) {
+          logoUrl = resolved;
+          registerMapping(rawSrc, resolved, 'IMAGE', 'Brand Logo');
+        }
       }
     }
   );
 
-  // Navigation items
+  // Navigation items (preserving originalHref -> canonicalUrl)
   const navItems: StructuredNavItem[] = [];
   const seenNavLabels = new Set<string>();
   $('header a, nav a, .menu a, .navbar a').each((_, el) => {
     const label = $(el).text().replace(/\s+/g, ' ').trim();
-    const href = resolveAbsoluteUrl($(el).attr('href'), originUrl);
+    const rawHref = $(el).attr('href');
+    const href = resolveAbsoluteUrl(rawHref, effectiveBaseUrl);
     if (
       href &&
       label &&
@@ -325,11 +381,12 @@ export function extractStructuredSiteContent(
       !/đăng nhập|login|giỏ hàng/i.test(label)
     ) {
       seenNavLabels.add(label.toLowerCase());
-      navItems.push({ label, href });
+      navItems.push({ label, href, originalHref: rawHref?.trim() || href });
+      registerMapping(rawHref, href, 'NAV', label);
     }
   });
 
-  // Hero section
+  // Hero section (Zero-Hallucination: only real CTA extracted from hero/banner, else null)
   const h1Text = $('h1').first().text().replace(/\s+/g, ' ').trim();
   const ogTitle = $('meta[property="og:title"]').attr('content')?.trim();
   const headline = h1Text || ogTitle || pageTitle;
@@ -340,104 +397,153 @@ export function extractStructuredSiteContent(
     .replace(/\s+/g, ' ')
     .trim();
   const subheadline =
-    firstLeadP && firstLeadP.length <= 240 ? firstLeadP : metaDescription;
+    firstLeadP && firstLeadP.length <= 260 ? firstLeadP : metaDescription;
 
-  const ogImage = resolveAbsoluteUrl(
-    $('meta[property="og:image"]').attr('content'),
-    originUrl
-  );
-  let heroImageUrl = ogImage;
+  const ogImageRaw = $('meta[property="og:image"]').attr('content');
+  let heroImageUrl = resolveAbsoluteUrl(ogImageRaw, effectiveBaseUrl);
+  if (heroImageUrl) registerMapping(ogImageRaw, heroImageUrl, 'IMAGE', 'Hero Image');
   if (!heroImageUrl) {
     $('main img, .hero img, .banner img, section img').each((_, el) => {
       if (!heroImageUrl) {
-        const candidate = extractImageUrl($(el), originUrl);
-        if (candidate && candidate !== logoUrl) heroImageUrl = candidate;
+        const $img = $(el);
+        const candidate = extractImageUrl($img, effectiveBaseUrl);
+        if (candidate && candidate !== logoUrl) {
+          heroImageUrl = candidate;
+          registerMapping($img.attr('src') || $img.attr('data-src'), candidate, 'IMAGE', 'Hero Image');
+        }
       }
     });
   }
 
-  // Cards extraction (Services, Packages, Products, Articles)
-  const cards: StructuredCardItem[] = [];
-  const seenCardTitles = new Set<string>();
+  let heroCtaText: string | null = null;
+  let heroCtaHref: string | null = null;
+  $('.hero a[href], .banner a[href], main a[class*="btn" i][href], section a[class*="cta" i][href]')
+    .each((_, el) => {
+      if (heroCtaText) return;
+      const text = $(el).text().replace(/\s+/g, ' ').trim();
+      const rawHref = $(el).attr('href');
+      const resolved = resolveAbsoluteUrl(rawHref, effectiveBaseUrl);
+      if (text.length >= 3 && text.length <= 40 && resolved) {
+        heroCtaText = text;
+        heroCtaHref = resolved;
+        registerMapping(rawHref, resolved, 'CTA', text);
+      }
+    });
+
+  // Strict Semantic Separation: Products/Services vs News/Articles
+  const productsServices: StructuredCardItem[] = [];
+  const articles: StructuredArticleItem[] = [];
+  const seenItemTitles = new Set<string>();
   const priceRegex = /(\d{1,3}(?:[.,]\d{3})+\s*(?:đ|vnđ|vnd)|\$\s*\d+(?:[.,]\d+)?)/i;
+  const dateHintRegex = /\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})\b/;
+  const articleSignalRegex = /(tin-tuc|blog|bai-viet|kien-thuc|news|su-kien|cam-nang|post|article)/i;
 
-  $('article, .card, .service-item, .product-item, .package-item, section div, main div, main li').each(
-    (_, container) => {
-      if (cards.length >= 9) return;
-      const $c = $(container);
-      const $heading = $c.children('h2, h3, h4, a').first();
-      const title =
-        ($c.find('h2, h3, h4').first().text() || $heading.text())
-          .replace(/\s+/g, ' ')
-          .trim();
+  $(
+    'article, .card, .service-item, .product-item, .package-item, .post-item, .news-item, section div, main div, main li'
+  ).each((_, container) => {
+    if (productsServices.length >= 12 && articles.length >= 8) return;
+    const $c = $(container);
+    const $heading = $c.children('h2, h3, h4, a').first();
+    const title = ($c.find('h2, h3, h4').first().text() || $heading.text())
+      .replace(/\s+/g, ' ')
+      .trim();
 
-      if (
-        !title ||
-        title.length < 4 ||
-        title.length > 90 ||
-        seenCardTitles.has(title.toLowerCase())
-      ) {
-        return;
-      }
+    if (
+      !title ||
+      title.length < 4 ||
+      title.length > 100 ||
+      seenItemTitles.has(title.toLowerCase())
+    ) {
+      return;
+    }
 
-      const rawContainerText = $c.text().replace(/\s+/g, ' ').trim();
-      if (rawContainerText.length > 600) return; // Skip giant wrapper divs
+    const rawContainerText = $c.text().replace(/\s+/g, ' ').trim();
+    if (rawContainerText.length > 650) return;
 
-      const $img = $c.find('img').first();
-      const imageUrl = $img.length ? extractImageUrl($img, originUrl) : null;
-      const $p = $c.find('p').first();
-      let description = $p.text().replace(/\s+/g, ' ').trim();
-      if (!description) {
-        description = rawContainerText.replace(title, '').trim().slice(0, 140);
-      }
+    const $img = $c.find('img').first();
+    const rawImgSrc = $img.attr('data-src') || $img.attr('src');
+    const imageUrl = $img.length ? extractImageUrl($img, effectiveBaseUrl) : null;
+    const $p = $c.find('p').first();
+    let description = $p.text().replace(/\s+/g, ' ').trim();
+    if (!description) {
+      description = rawContainerText.replace(title, '').trim().slice(0, 160);
+    }
 
-      const priceMatch = rawContainerText.match(priceRegex);
-      const priceText = priceMatch ? priceMatch[0] : null;
+    const priceMatch = rawContainerText.match(priceRegex);
+    const priceText = priceMatch ? priceMatch[0] : null;
+    const dateMatch = rawContainerText.match(dateHintRegex);
 
-      const $link = $c.find('a[href]').first();
-      const href = resolveAbsoluteUrl($link.attr('href'), originUrl) || originUrl;
+    const $link = $c.find('a[href]').first();
+    const rawHref = $link.attr('href');
+    const href = resolveAbsoluteUrl(rawHref, effectiveBaseUrl);
 
-      if (!imageUrl && !priceText && description.length < 18) return;
+    if (!imageUrl && !priceText && description.length < 20) return;
+    if (!href) return;
 
-      seenCardTitles.add(title.toLowerCase());
-      cards.push({
+    const classStr = `${$c.attr('class') ?? ''} ${$c.parent().attr('class') ?? ''}`;
+    const isArticle =
+      !priceText &&
+      ($c.is('article') ||
+        articleSignalRegex.test(href) ||
+        articleSignalRegex.test(classStr) ||
+        Boolean(dateMatch));
+
+    seenItemTitles.add(title.toLowerCase());
+    if (imageUrl) registerMapping(rawImgSrc, imageUrl, 'IMAGE', title);
+
+    if (isArticle && articles.length < 8) {
+      registerMapping(rawHref, href, 'ARTICLE', title);
+      articles.push({
         title,
-        description: description.slice(0, 160) || `Thông tin chi tiết về ${title}`,
+        summary: description.slice(0, 180),
+        imageUrl,
+        href,
+        originalHref: rawHref?.trim() || href,
+        publishedHint: dateMatch ? dateMatch[1] : null,
+      });
+    } else if (productsServices.length < 12) {
+      registerMapping(rawHref, href, 'PRODUCT_SERVICE', title);
+      productsServices.push({
+        title,
+        description: description.slice(0, 180),
         imageUrl,
         priceText,
         href,
-        tag: priceText ? 'Gói dịch vụ' : 'Chuyên mục',
+        originalHref: rawHref?.trim() || href,
+        tag: priceText ? 'Sản phẩm / Dịch vụ' : 'Dịch vụ',
       });
     }
-  );
+  });
 
-  // Fallback card synthesis from clean h2/h3 headings if container heuristic found < 3
-  if (cards.length < 3) {
-    $('h2, h3').each((_, el) => {
-      if (cards.length >= 6) return;
+  // Strict heading-level extraction ONLY when real linked heading + real text exist (ZERO synthetic copy)
+  if (productsServices.length < 3 && articles.length === 0) {
+    $('main h2, main h3, section h2, section h3').each((_, el) => {
+      if (productsServices.length >= 6) return;
       const title = $(el).text().replace(/\s+/g, ' ').trim();
-      if (
-        title.length >= 5 &&
-        title.length <= 85 &&
-        !seenCardTitles.has(title.toLowerCase())
-      ) {
-        seenCardTitles.add(title.toLowerCase());
-        const nextText = $(el).next('p, div').text().replace(/\s+/g, ' ').trim();
-        const priceMatch = nextText.match(priceRegex);
-        const $nearImg = $(el).parent().find('img').first();
-        const $nearLink = $(el).find('a[href]').first().length
-          ? $(el).find('a[href]').first()
-          : $(el).parent().find('a[href]').first();
+      if (title.length < 5 || title.length > 90 || seenItemTitles.has(title.toLowerCase())) return;
+      const $nearLink = $(el).find('a[href]').first().length
+        ? $(el).find('a[href]').first()
+        : $(el).parent().find('a[href]').first();
+      const rawHref = $nearLink.attr('href');
+      const href = resolveAbsoluteUrl(rawHref, effectiveBaseUrl);
+      const nextText = $(el).next('p').text().replace(/\s+/g, ' ').trim();
+      if (!href && nextText.length < 24) return;
 
-        cards.push({
-          title,
-          description: nextText.slice(0, 150) || `Tìm hiểu chi tiết dịch vụ ${title} tại ${brandName}.`,
-          imageUrl: $nearImg.length ? extractImageUrl($nearImg, originUrl) : null,
-          priceText: priceMatch ? priceMatch[0] : null,
-          href: resolveAbsoluteUrl($nearLink.attr('href'), originUrl) || originUrl,
-          tag: priceMatch ? 'Bảng giá' : 'Nổi bật',
-        });
-      }
+      seenItemTitles.add(title.toLowerCase());
+      const priceMatch = nextText.match(priceRegex);
+      const $nearImg = $(el).parent().find('img').first();
+      const imageUrl = $nearImg.length ? extractImageUrl($nearImg, effectiveBaseUrl) : null;
+      const finalHref = href || canonicalUrl;
+      if (rawHref && href) registerMapping(rawHref, href, 'PRODUCT_SERVICE', title);
+      productsServices.push({
+        title,
+        description: nextText.slice(0, 160),
+        imageUrl,
+        priceText: priceMatch ? priceMatch[0] : null,
+        href: finalHref,
+        originalHref: rawHref?.trim() || finalHref,
+        tag: priceMatch ? 'Bảng giá' : 'Hạng mục',
+      });
     });
   }
 
@@ -451,7 +557,7 @@ export function extractStructuredSiteContent(
     }
   });
 
-  // Contacts extraction (phones, emails, addresses)
+  // Contacts extraction (phones, emails, addresses, Vietnamese MST / Tax ID)
   const fullText = $('body').text().replace(/\s+/g, ' ');
   const phoneMatches = fullText.match(/(?:\+84|0)(?:[\s.-]?\d){8,10}/g) ?? [];
   const phones = [...new Set(phoneMatches.map((p) => p.trim()))].slice(0, 3);
@@ -460,14 +566,19 @@ export function extractStructuredSiteContent(
     fullText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
   const emails = [...new Set(emailMatches)].slice(0, 3);
 
+  const mstMatch = fullText.match(
+    /(?:MST|Mã\s*số\s*thuế|MSDN|Mã\s*số\s*DN|Tax\s*ID)[\s:.-]*([0-9]{10}(?:-[0-9]{3})?)/i
+  );
+  const taxId = mstMatch ? mstMatch[1] : null;
+
   const addresses: string[] = [];
   $('footer p, footer li, footer div, .address').each((_, el) => {
     if (addresses.length >= 2) return;
     const t = $(el).text().replace(/\s+/g, ' ').trim();
     if (
       t.length >= 18 &&
-      t.length <= 140 &&
-      /(quận|phường|đường|tp\.|hồ chí minh|hà nội|đà nẵng|tầng|lầu|số \d)/i.test(t) &&
+      t.length <= 160 &&
+      /(quận|phường|đường|tp\.|hồ chí minh|hà nội|đà nẵng|tầng|lầu|số \d|tỉnh|thành phố)/i.test(t) &&
       !addresses.includes(t)
     ) {
       addresses.push(t);
@@ -481,7 +592,8 @@ export function extractStructuredSiteContent(
   const originHost = domain.replace(/^www\./, '').toLowerCase();
 
   $('a[href]').each((_, el) => {
-    const abs = resolveAbsoluteUrl($(el).attr('href'), originUrl);
+    const rawHref = $(el).attr('href');
+    const abs = resolveAbsoluteUrl(rawHref, effectiveBaseUrl);
     if (!abs) return;
     try {
       const u = new URL(abs);
@@ -503,6 +615,7 @@ export function extractStructuredSiteContent(
             pageType: classifyPageType(cleanPath, label),
             label: label.slice(0, 80),
           });
+          registerMapping(rawHref, u.toString(), 'INTERNAL', label);
         }
       } else {
         const isRootExcluded = [...EXCLUDED_EXTERNAL_DOMAINS].some(
@@ -518,6 +631,18 @@ export function extractStructuredSiteContent(
   });
 
   const brandPalette = extractBrandPalette($, rawHtml, domain);
+  const combinedCards: StructuredCardItem[] = [
+    ...productsServices,
+    ...articles.map((a) => ({
+      title: a.title,
+      description: a.summary,
+      imageUrl: a.imageUrl,
+      priceText: null,
+      href: a.href,
+      originalHref: a.originalHref,
+      tag: a.publishedHint ? `Tin tức • ${a.publishedHint}` : 'Tin tức',
+    })),
+  ].slice(0, 12);
 
   return {
     domain,
@@ -533,13 +658,16 @@ export function extractStructuredSiteContent(
       headline,
       subheadline,
       heroImageUrl,
-      ctaText: navItems[0]?.label ? 'Đặt lịch / Tư vấn Ngay' : 'Khám phá Ngay',
-      ctaHref: cards[0]?.href || originUrl,
+      ctaText: heroCtaText,
+      ctaHref: heroCtaHref,
     },
-    navItems: navItems.slice(0, 7),
-    cards: cards.slice(0, 9),
+    navItems: navItems.slice(0, 8),
+    cards: combinedCards,
+    productsServices,
+    articles,
     highlights,
-    contacts: { phones, emails, addresses },
+    contacts: { phones, emails, addresses, taxId },
+    urlMappings,
     discoveredInternalLinks,
     discoveredExternalDomains: [...discoveredExternalDomains].slice(0, 12),
   };

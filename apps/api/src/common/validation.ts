@@ -80,8 +80,27 @@ export const ExtractionSelectorsSchema = z.object({
   metaDescription: z.string().min(1).max(120).default('meta[name="description"]'),
 });
 
+const VN_PHONE_REGEX = /^(?:\+84|0)[0-9\s.-]{8,14}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const AccountEmailOrPhoneSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .transform((raw) => {
+    if (EMAIL_REGEX.test(raw)) return raw;
+    if (VN_PHONE_REGEX.test(raw)) {
+      const digits = raw.replace(/[^\d]/g, '').replace(/^84/, '0');
+      return `${digits}@phone.sogia.vn`;
+    }
+    return raw;
+  })
+  .refine((v) => EMAIL_REGEX.test(v), {
+    message: 'Vui lòng nhập Email hợp lệ hoặc Số điện thoại Việt Nam (vd: 0912345678).',
+  });
+
 export const RegisterEmailSchema = z.object({
-  email: z.string().trim().toLowerCase().email('Email không hợp lệ.'),
+  email: AccountEmailOrPhoneSchema,
   password: z.string().min(8, 'Mật khẩu tối thiểu 8 ký tự.').max(128),
   fullName: z.string().trim().min(2, 'Họ tên tối thiểu 2 ký tự.').max(150),
   previewSlug: z.string().trim().min(3).max(180).optional(),
@@ -89,7 +108,7 @@ export const RegisterEmailSchema = z.object({
 });
 
 export const LoginEmailSchema = z.object({
-  email: z.string().trim().toLowerCase().email('Email không hợp lệ.'),
+  email: AccountEmailOrPhoneSchema,
   password: z.string().min(1, 'Vui lòng nhập mật khẩu.').max(128),
   previewSlug: z.string().trim().min(3).max(180).optional(),
   previewToken: z.string().trim().min(16).max(128).optional(),
@@ -111,6 +130,84 @@ export const AddFavoriteSchema = z.object({
   templateKey: z.string().regex(/^[a-z0-9-]{3,80}$/),
   customLabel: z.string().trim().min(1).max(120).optional(),
   previewToken: z.string().trim().min(16).max(128).optional(),
+});
+
+const ALLOWED_LAYOUT_MODES = [
+  'classic-split',
+  'care-sanctuary',
+  'commerce-spotlight',
+  'academy-story',
+  'editorial-pulse',
+  'soft-neumorph',
+  'executive-split',
+  'luxury-atelier',
+  'concierge-journey',
+  'bento-mosaic',
+  'nordic-minimal',
+  'aurora-aura',
+] as const;
+
+export const GenerateDraftTemplateSchema = z.object({
+  industryCategory: z.enum(['HEALTHCARE', 'EDUCATION', 'RETAIL', 'CORPORATE', 'PORTAL']),
+  name: z.string().trim().min(3, 'Tên mẫu tối thiểu 3 ký tự.').max(120),
+  storyTitle: z.string().trim().min(2).max(120).optional(),
+  description: z.string().trim().min(10, 'Mô tả mẫu tối thiểu 10 ký tự.').max(800),
+  layoutMode: z.enum(ALLOWED_LAYOUT_MODES).default('classic-split'),
+  tier: z.enum(['FREE', 'EMAIL_UNLOCKED']).default('FREE'),
+  designBrief: z.string().trim().max(1000).optional(),
+  code: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9-]{4,40}$/, 'Mã mẫu chỉ gồm chữ, số và dấu gạch ngang.')
+    .optional(),
+});
+
+export const UpdateTemplateSchema = z.object({
+  name: z.string().trim().min(3).max(120).optional(),
+  storyTitle: z.string().trim().min(2).max(120).optional(),
+  description: z.string().trim().min(10).max(800).optional(),
+  layoutMode: z.enum(ALLOWED_LAYOUT_MODES).optional(),
+  tier: z.enum(['FREE', 'EMAIL_UNLOCKED']).optional(),
+  status: z.enum(['DRAFT', 'APPROVED', 'PUBLISHED']).optional(),
+});
+
+export const CreateSyncProjectSchema = z.object({
+  domain: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .transform((v) => v.replace(/^https?:\/\//, '').replace(/\/.*$/, ''))
+    .refine((v) => DOMAIN_REGEX.test(v), {
+      message: 'Tên miền không hợp lệ. Vui lòng nhập dạng example.vn.',
+    }),
+  industryVertical: z
+    .enum(['HEALTHCARE', 'EDUCATION', 'RETAIL', 'CORPORATE', 'PORTAL'])
+    .default('CORPORATE'),
+  templateId: z.string().uuid().optional(),
+});
+
+export const UpdateSyncProjectSchema = z.object({
+  templateId: z.string().uuid().optional(),
+  status: z.enum(['SYNCED', 'SENT', 'ACTIVE']).optional(),
+});
+
+export const CreateSyncRequestSchema = z.object({
+  customerDomain: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .transform((v) => v.replace(/^https?:\/\//, '').replace(/\/.*$/, ''))
+    .refine((v) => DOMAIN_REGEX.test(v), {
+      message: 'Tên miền website chưa hợp lệ. Vui lòng nhập dạng doanhnghiep.vn.',
+    }),
+  selectedTemplateId: z.string().uuid('Mẫu giao diện đã chọn không hợp lệ.'),
+  customerPhone: z
+    .string()
+    .trim()
+    .regex(/^(0|\+84)[0-9\s.-]{8,14}$/, 'Số điện thoại không hợp lệ.')
+    .optional()
+    .or(z.literal('')),
+  note: z.string().trim().max(500).optional(),
 });
 
 export type ScanDomainInput = z.infer<typeof ScanDomainSchema>;

@@ -8,7 +8,8 @@ import { Crown, LogIn, LogOut, UserCheck } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 
 const ADMIN_NAV_ITEMS = [
-  { href: '/', label: 'Quét Domain' },
+  { href: '/', label: 'Showroom & Quét' },
+  { href: '/nha-may-mau', label: 'Nhà máy Mẫu' },
   { href: '/ao-ca', label: 'Kho Ao Cá' },
   { href: '/bao-cao', label: 'Kho Báo cáo' },
   { href: '/quan-tri', label: 'Command Center' },

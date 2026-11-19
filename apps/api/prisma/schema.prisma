@@ -206,6 +206,7 @@ model SgUser {
   organization   SgOrganization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   assignedLeads  SgLead[]
   favorites      SgUserFavorite[]
+  syncRequests   SgSyncRequest[]
 
   @@index([organizationId, role])
   @@map("sg_users")
@@ -235,6 +236,8 @@ model SgTargetDomain {
   leads              SgLead[]
   subscriptions      SgSubscription[]
   crawledPages       SgCrawledPage[]
+  crawledAssets      SgCrawledAsset[]
+  syncProjects       SgSyncProject[]
 
   @@index([status, industryVertical])
   @@index([organizationId])
@@ -283,6 +286,7 @@ model SgSecurityAudit {
   previewSandboxes SgPreviewSandbox[]
   leads            SgLead[]
   crawledPages     SgCrawledPage[]
+  syncProjects     SgSyncProject[]
 
   @@index([targetDomainId, createdAt(sort: Desc)])
   @@index([overallRiskLevel, isPublicReport])
@@ -617,4 +621,138 @@ model SgUserFavorite {
   @@unique([userId, sandboxId, templateKey])
   @@index([userId, createdAt(sort: Desc)])
   @@map("sg_user_favorites")
+}
+
+enum SgTemplateStatus {
+  DRAFT
+  APPROVED
+  PUBLISHED
+}
+
+enum SgSyncProjectStatus {
+  SYNCED
+  SENT
+  ACTIVE
+}
+
+enum SgSyncRequestStatus {
+  PENDING
+  SCANNING
+  COMPLETED
+}
+
+model SgUiTemplate {
+  id               String             @id @default(uuid()) @db.Uuid
+  code             String             @unique @db.VarChar(40)
+  name             String             @db.VarChar(120)
+  storyTitle       String             @map("story_title") @db.VarChar(120)
+  description      String             @db.Text
+  industryCategory SgIndustryVertical @default(CORPORATE) @map("industry_category")
+  layoutMode       String             @default("classic-split") @map("layout_mode") @db.VarChar(40)
+  previewThumbnail String?            @map("preview_thumbnail") @db.VarChar(512)
+  componentSchema  Json               @default("{}") @map("component_schema")
+  tier             String             @default("FREE") @db.VarChar(32)
+  status           SgTemplateStatus   @default(DRAFT)
+  createdByAgent   String             @default("UI_UX_FRONTEND_AGENT") @map("created_by_agent") @db.VarChar(80)
+  publishedAt      DateTime?          @map("published_at")
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  syncProjects     SgSyncProject[]
+  syncRequests     SgSyncRequest[]
+
+  @@index([status, industryCategory])
+  @@map("sg_ui_templates")
+}
+
+model SgCrawledAsset {
+  id                  String          @id @default(uuid()) @db.Uuid
+  targetDomainId      String?         @map("target_domain_id") @db.Uuid
+  domain              String          @db.VarChar(253)
+  originUrl           String          @map("origin_url") @db.VarChar(512)
+  brandName           String          @map("brand_name") @db.VarChar(160)
+  logoUrl             String?         @map("logo_url") @db.VarChar(512)
+  faviconUrl          String?         @map("favicon_url") @db.VarChar(512)
+  brandPalette        Json            @default("{}") @map("brand_palette")
+  heroData            Json            @default("{}") @map("hero_data")
+  rawMenus            Json            @default("[]") @map("raw_menus")
+  rawProductsServices Json            @default("[]") @map("raw_products_services")
+  rawArticles         Json            @default("[]") @map("raw_articles")
+  rawHighlights       Json            @default("[]") @map("raw_highlights")
+  contactInfo         Json            @default("{}") @map("contact_info")
+  urlMappingTable     Json            @default("[]") @map("url_mapping_table")
+  createdAt           DateTime        @default(now()) @map("created_at")
+  updatedAt           DateTime        @updatedAt @map("updated_at")
+
+  targetDomain        SgTargetDomain? @relation(fields: [targetDomainId], references: [id], onDelete: SetNull)
+  urlMappings         SgUrlMapping[]
+  syncProjects        SgSyncProject[]
+
+  @@index([domain, createdAt(sort: Desc)])
+  @@map("sg_crawled_assets")
+}
+
+model SgUrlMapping {
+  id             String         @id @default(uuid()) @db.Uuid
+  crawledAssetId String         @map("crawled_asset_id") @db.Uuid
+  domain         String         @db.VarChar(253)
+  originalHref   String         @map("original_href") @db.VarChar(1000)
+  canonicalUrl   String         @map("canonical_url") @db.VarChar(1000)
+  linkType       String         @default("INTERNAL") @map("link_type") @db.VarChar(32)
+  linkLabel      String?        @map("link_label") @db.VarChar(200)
+  createdAt      DateTime       @default(now()) @map("created_at")
+
+  crawledAsset   SgCrawledAsset @relation(fields: [crawledAssetId], references: [id], onDelete: Cascade)
+
+  @@index([crawledAssetId, linkType])
+  @@index([domain])
+  @@map("sg_url_mappings")
+}
+
+model SgSyncProject {
+  id               String              @id @default(uuid()) @db.Uuid
+  uniqueCode       String              @unique @map("unique_code") @db.VarChar(32)
+  targetDomain     String              @map("target_domain") @db.VarChar(253)
+  targetDomainId   String?             @map("target_domain_id") @db.Uuid
+  templateId       String              @map("template_id") @db.Uuid
+  crawledAssetId   String              @map("crawled_asset_id") @db.Uuid
+  securityReportId String?             @map("security_report_id") @db.Uuid
+  previewUrl       String              @map("preview_url") @db.VarChar(512)
+  status           SgSyncProjectStatus @default(SYNCED)
+  viewCount        Int                 @default(0) @map("view_count")
+  lastViewedAt     DateTime?           @map("last_viewed_at")
+  createdAt        DateTime            @default(now()) @map("created_at")
+  updatedAt        DateTime            @updatedAt @map("updated_at")
+
+  targetDomainRef  SgTargetDomain?     @relation(fields: [targetDomainId], references: [id], onDelete: SetNull)
+  template         SgUiTemplate        @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  crawledAsset     SgCrawledAsset      @relation(fields: [crawledAssetId], references: [id], onDelete: Cascade)
+  securityReport   SgSecurityAudit?    @relation(fields: [securityReportId], references: [id], onDelete: SetNull)
+  syncRequests     SgSyncRequest[]
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([targetDomain])
+  @@map("sg_sync_projects")
+}
+
+model SgSyncRequest {
+  id                 String              @id @default(uuid()) @db.Uuid
+  userId             String              @map("user_id") @db.Uuid
+  customerDomain     String              @map("customer_domain") @db.VarChar(253)
+  selectedTemplateId String              @map("selected_template_id") @db.Uuid
+  customerPhone      String?             @map("customer_phone") @db.VarChar(32)
+  note               String?             @db.Text
+  requestStatus      SgSyncRequestStatus @default(PENDING) @map("request_status")
+  syncProjectId      String?             @map("sync_project_id") @db.Uuid
+  scanError          String?             @map("scan_error") @db.Text
+  createdAt          DateTime            @default(now()) @map("created_at")
+  updatedAt          DateTime            @updatedAt @map("updated_at")
+
+  user               SgUser              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  selectedTemplate   SgUiTemplate        @relation(fields: [selectedTemplateId], references: [id], onDelete: Restrict)
+  syncProject        SgSyncProject?      @relation(fields: [syncProjectId], references: [id], onDelete: SetNull)
+
+  @@index([requestStatus, createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("sg_sync_requests")
 }

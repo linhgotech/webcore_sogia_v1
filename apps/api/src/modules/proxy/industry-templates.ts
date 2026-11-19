@@ -263,10 +263,28 @@ export function renderLuxuryIndustryHtml(
 
   const heroMedia = content.hero.heroImageUrl
     ? `<div class="sg-hero-visual"><img src="${escapeHtml(content.hero.heroImageUrl)}" alt="${escapeHtml(content.brandName)}" /></div>`
-    : `<div class="sg-hero-visual sg-hero-statcard"><div class="sg-stat-big">${monogram}</div><div>Bản sắc Thương hiệu ${escapeHtml(content.brandName)} • Bảo toàn 100% SEO</div></div>`;
+    : '';
 
-  const phone = content.contacts?.phones?.[0] ?? 'Hotline doanh nghiệp';
-  const email = content.contacts?.emails?.[0] ?? `contact@${content.domain}`;
+  const heroCtaMarkup =
+    content.hero.ctaText && content.hero.ctaHref
+      ? `<a class="sg-btn-primary" href="${escapeHtml(content.hero.ctaHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(content.hero.ctaText)}</a>`
+      : '';
+
+  const contactBits: string[] = [];
+  if (content.contacts?.phones?.[0]) contactBits.push(`Hotline: ${escapeHtml(content.contacts.phones[0])}`);
+  if (content.contacts?.emails?.[0]) contactBits.push(`Email: ${escapeHtml(content.contacts.emails[0])}`);
+  if (content.contacts?.taxId) contactBits.push(`MST: ${escapeHtml(content.contacts.taxId)}`);
+
+  const productsSectionHtml =
+    (content.cards ?? []).length > 0
+      ? `<main class="sg-section">
+    <div class="sg-section-head">
+      <h2>Nội dung &amp; Dịch vụ Đồng bộ (${(content.cards ?? []).length})</h2>
+      <span class="sg-story-note">${escapeHtml(theme.description)}</span>
+    </div>
+    <div class="sg-grid">${cardsHtml}</div>
+  </main>`
+      : '';
 
   return `<!doctype html>
 <html lang="vi">
@@ -333,27 +351,21 @@ export function renderLuxuryIndustryHtml(
     </div>
   </header>
   <section class="sg-hero">
-    <div class="sg-hero-inner">
+    <div class="sg-hero-inner"${heroMedia ? '' : ' style="grid-template-columns:1fr"'}>
       <div>
         <span class="sg-pill">${escapeHtml(theme.name)} &bull; ${escapeHtml(theme.storyTitle)}</span>
         <h1>${escapeHtml(content.hero.headline)}</h1>
-        <p>${escapeHtml(content.hero.subheadline)}</p>
-        <a class="sg-btn-primary" href="${escapeHtml(content.hero.ctaHref)}">${escapeHtml(content.hero.ctaText)}</a>
+        ${content.hero.subheadline ? `<p>${escapeHtml(content.hero.subheadline)}</p>` : ''}
+        ${heroCtaMarkup}
       </div>
       ${heroMedia}
     </div>
   </section>
-  <main class="sg-section">
-    <div class="sg-section-head">
-      <h2>Không gian Nội dung &amp; Dịch vụ (${(content.cards ?? []).length})</h2>
-      <span class="sg-story-note">${escapeHtml(theme.description)}</span>
-    </div>
-    <div class="sg-grid">${cardsHtml}</div>
-  </main>
+  ${productsSectionHtml}
   <footer class="sg-footer">
     <div class="sg-footer-inner">
-      <div><strong>${escapeHtml(content.brandName)}</strong><br/>${escapeHtml(content.contacts?.addresses?.[0] ?? content.domain)}</div>
-      <div>Liên hệ: ${escapeHtml(phone)} &bull; ${escapeHtml(email)}</div>
+      <div><strong>${escapeHtml(content.brandName)}</strong>${content.contacts?.addresses?.[0] ? `<br/>${escapeHtml(content.contacts.addresses[0])}` : ''}</div>
+      ${contactBits.length > 0 ? `<div>${contactBits.join(' &bull; ')}</div>` : ''}
     </div>
   </footer>
 </body>

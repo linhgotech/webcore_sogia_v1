@@ -10,10 +10,15 @@ import {
   BootstrapRootSchema,
   ChatMessageSchema,
   CreateSandboxSchema,
+  CreateSyncProjectSchema,
+  CreateSyncRequestSchema,
+  GenerateDraftTemplateSchema,
   LoginEmailSchema,
   RegisterEmailSchema,
   SandboxEventSchema,
   ScanDomainSchema,
+  UpdateSyncProjectSchema,
+  UpdateTemplateSchema,
 } from './common/validation';
 import { buildPaginationMeta, parsePagination } from './common/pagination';
 import { assertSafePublicOrigin, SsrfBlockedError } from './common/ssrf-guard';
@@ -27,6 +32,8 @@ import { SeoMetadataService } from './modules/seo/seo-metadata.service';
 import { KnowledgeRagService } from './modules/rag/knowledge-rag.service';
 import { PassiveEasmService } from './modules/easm/passive-easm.service';
 import { FishpondService } from './modules/fishpond/fishpond.service';
+import { TemplateFactoryService } from './modules/templates/template-factory.service';
+import { SyncEtlService } from './modules/etl/sync-etl.service';
 
 const prisma = new PrismaClient();
 const redis = createCacheClient();
@@ -110,6 +117,8 @@ const passiveEasmService = new PassiveEasmService(
 );
 const fishpondService = new FishpondService(prisma, passiveEasmService);
 const authService = new AuthService(prisma);
+const templateFactoryService = new TemplateFactoryService(prisma);
+const syncEtlService = new SyncEtlService(prisma, passiveEasmService);
 
 async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promise<SafeUserView | null> {
   const user = await authService.getSessionUserFromAuthHeader(request.headers.authorization);
@@ -842,9 +851,235 @@ app.all('/edge-proxy/*', async (request, reply) => {
   return reply.status(result.statusCode).send(result.body);
 });
 
+// =========================================================================
+// WORKFLOW 2: TEMPLATE FACTORY (Curated Library: DRAFT -> APPROVED -> PUBLISHED)
+// =========================================================================
+
+app.get<{ Querystring: { industryCategory?: string; page?: string; limit?: string } }>(
+  '/api/v1/templates/published',
+  async (request) => {
+    const validIndustry = ['HEALTHCARE', 'EDUCATION', 'RETAIL', 'CORPORATE', 'PORTAL'].includes(
+      request.query.industryCategory ?? ''
+    )
+      ? (request.query.industryCategory as 'HEALTHCARE' | 'EDUCATION' | 'RETAIL' | 'CORPORATE' | 'PORTAL')
+      : undefined;
+    const { page, limit } = parsePagination(request.query.page, request.query.limit, 10);
+    return templateFactoryService.listPublishedTemplates({
+      industryCategory: validIndustry,
+      page,
+      limit,
+    });
+  }
+);
+
+app.get<{ Querystring: { status?: string; industryCategory?: string; page?: string; limit?: string } }>(
+  '/api/v1/templates',
+  async (request, reply) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    const validStatus = ['DRAFT', 'APPROVED', 'PUBLISHED'].includes(request.query.status ?? '')
+      ? (request.query.status as 'DRAFT' | 'APPROVED' | 'PUBLISHED')
+      : undefined;
+    const validIndustry = ['HEALTHCARE', 'EDUCATION', 'RETAIL', 'CORPORATE', 'PORTAL'].includes(
+      request.query.industryCategory ?? ''
+    )
+      ? (request.query.industryCategory as 'HEALTHCARE' | 'EDUCATION' | 'RETAIL' | 'CORPORATE' | 'PORTAL')
+      : undefined;
+    const { page, limit } = parsePagination(request.query.page, request.query.limit, 10);
+    return templateFactoryService.listAdminTemplates({
+      status: validStatus,
+      industryCategory: validIndustry,
+      page,
+      limit,
+    });
+  }
+);
+
+app.post('/api/v1/templates/generate', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
+  const parsed = GenerateDraftTemplateSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  const tpl = await templateFactoryService.generateDraftTemplateByAgent(parsed.data);
+  return reply.status(201).send(tpl);
+});
+
+app.patch<{ Params: { id: string } }>('/api/v1/templates/:id', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
+  const parsed = UpdateTemplateSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  const updated = await templateFactoryService.updateTemplate(request.params.id, parsed.data);
+  if (!updated) {
+    return reply.status(404).send({ error: 'TEMPLATE_NOT_FOUND', message: 'Không tìm thấy mẫu giao diện.' });
+  }
+  return updated;
+});
+
+app.delete<{ Params: { id: string } }>('/api/v1/templates/:id', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
+  const res = await templateFactoryService.deleteTemplate(request.params.id);
+  if (!res.deleted) {
+    const code = res.reason === 'TEMPLATE_IN_USE' ? 409 : 404;
+    return reply.status(code).send({
+      error: res.reason,
+      message:
+        res.reason === 'TEMPLATE_IN_USE'
+          ? 'Mẫu này đang được gắn với dự án hoặc yêu cầu đồng bộ, không thể xóa.'
+          : 'Không tìm thấy mẫu giao diện.',
+    });
+  }
+  return res;
+});
+
+// =========================================================================
+// WORKFLOW 1: OUTBOUND DETERMINISTIC SYNC PROJECTS (/p/SG-XXXXXX)
+// =========================================================================
+
+app.post('/api/v1/sync-projects', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
+  const rl = await rateLimiter.consume(`sync-proj:${request.ip}`, 10, 60);
+  if (!rl.allowed) {
+    return reply.status(429).send({ error: 'RATE_LIMITED', retryAfter: rl.resetAfterSeconds });
+  }
+  const parsed = CreateSyncProjectSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  try {
+    const project = await syncEtlService.createAdminSyncProject(parsed.data);
+    return reply.status(201).send(project);
+  } catch (err) {
+    if (err instanceof SsrfBlockedError) {
+      return reply.status(400).send({ error: 'SSRF_BLOCKED', message: err.message });
+    }
+    request.log.error(err);
+    return reply.status(502).send({
+      error: 'SYNC_PROJECT_FAILED',
+      message: 'Không thể thu thập dữ liệu sạch cho tên miền này. Vui lòng kiểm tra lại DNS công khai.',
+    });
+  }
+});
+
+app.get<{ Querystring: { status?: string; page?: string; limit?: string } }>(
+  '/api/v1/sync-projects',
+  async (request, reply) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    const validStatus = ['SYNCED', 'SENT', 'ACTIVE'].includes(request.query.status ?? '')
+      ? (request.query.status as 'SYNCED' | 'SENT' | 'ACTIVE')
+      : undefined;
+    const { page, limit } = parsePagination(request.query.page, request.query.limit, 10);
+    return syncEtlService.listSyncProjects({ status: validStatus, page, limit });
+  }
+);
+
+app.patch<{ Params: { id: string } }>('/api/v1/sync-projects/:id', async (request, reply) => {
+  const admin = await requireAdmin(request, reply);
+  if (!admin) return;
+  const parsed = UpdateSyncProjectSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  const updated = await syncEtlService.updateSyncProject(request.params.id, parsed.data);
+  if (!updated) {
+    return reply.status(404).send({ error: 'PROJECT_NOT_FOUND' });
+  }
+  return updated;
+});
+
+app.get<{ Params: { uniqueCode: string } }>('/api/v1/p/:uniqueCode', async (request, reply) => {
+  reply.header('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  const project = await syncEtlService.getPublicProjectByCode(request.params.uniqueCode);
+  if (!project) {
+    return reply.status(404).send({
+      error: 'PROJECT_NOT_FOUND',
+      message: 'Mã định danh bản xem trước không tồn tại hoặc đã được thu hồi.',
+    });
+  }
+  return project;
+});
+
+// =========================================================================
+// WORKFLOW 3: INBOUND SELF-SERVICE SYNC REQUESTS (Home Page Showroom Funnel)
+// =========================================================================
+
+app.post('/api/v1/sync-requests', async (request, reply) => {
+  const user = await requireAuth(request, reply);
+  if (!user) return;
+  const rl = await rateLimiter.consume(`sync-req:${user.id}`, 8, 60);
+  if (!rl.allowed) {
+    return reply.status(429).send({ error: 'RATE_LIMITED', retryAfter: rl.resetAfterSeconds });
+  }
+  const parsed = CreateSyncRequestSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.status(400).send({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+  }
+  try {
+    const created = await syncEtlService.createCustomerSyncRequest(user, parsed.data);
+    return reply.status(201).send(created);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'SYNC_REQUEST_FAILED';
+    if (msg === 'SELECTED_TEMPLATE_UNAVAILABLE') {
+      return reply.status(400).send({
+        error: 'SELECTED_TEMPLATE_UNAVAILABLE',
+        message: 'Mẫu giao diện bạn chọn hiện chưa được xuất bản.',
+      });
+    }
+    throw err;
+  }
+});
+
+app.get<{ Querystring: { page?: string; limit?: string } }>(
+  '/api/v1/sync-requests/mine',
+  async (request, reply) => {
+    const user = await requireAuth(request, reply);
+    if (!user) return;
+    const { page, limit } = parsePagination(request.query.page, request.query.limit, 5);
+    return syncEtlService.listMySyncRequests(user.id, { page, limit });
+  }
+);
+
+app.get<{ Querystring: { status?: string; page?: string; limit?: string } }>(
+  '/api/v1/sync-requests',
+  async (request, reply) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    const validStatus = ['PENDING', 'SCANNING', 'COMPLETED'].includes(request.query.status ?? '')
+      ? (request.query.status as 'PENDING' | 'SCANNING' | 'COMPLETED')
+      : undefined;
+    const { page, limit } = parsePagination(request.query.page, request.query.limit, 10);
+    return syncEtlService.listAdminSyncRequests({ status: validStatus, page, limit });
+  }
+);
+
+app.post<{ Params: { id: string } }>(
+  '/api/v1/sync-requests/:id/process',
+  async (request, reply) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    await syncEtlService.processSyncRequestInBackground(request.params.id);
+    const refreshed = await prisma.sgSyncRequest.findUnique({
+      where: { id: request.params.id },
+      include: {
+        syncProject: { select: { id: true, uniqueCode: true, previewUrl: true, status: true } },
+      },
+    });
+    if (!refreshed) return reply.status(404).send({ error: 'REQUEST_NOT_FOUND' });
+    return refreshed;
+  }
+);
+
 const port = Number(process.env.PORT ?? 4000);
 ensureExtendedSgTables(prisma)
   .then(() => authService.ensureRootAdminFromEnv())
+  .then(() => templateFactoryService.ensureDefaultTemplatesSeeded())
   .then(() => app.listen({ port, host: '0.0.0.0' }))
   .catch((err) => {
     app.log.error(err);
